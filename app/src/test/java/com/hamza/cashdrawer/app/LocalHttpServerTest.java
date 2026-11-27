@@ -1,0 +1,181 @@
+package com.hamza.cashdrawer.app;
+
+import com.hamza.cashdrawer.core.DrawerConfig;
+import com.hamza.cashdrawer.core.DrawerException;
+import com.hamza.cashdrawer.core.DrawerKick;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LocalHttpServerTest {
+
+    private static final String TOKEN = "s3cret-token";
+
+    @TempDir
+    Path folder;
+
+    private final List<String> opened = new ArrayList<>();
+    private DrawerException refusal;
+    private LocalHttpServer door;
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach
+    void openTheDoor() throws Exception {
+        door = new LocalHttpServer(0, TOKEN, reason -> {
+            if (refusal != null) {
+                throw refusal;
+            }
+            opened.add(reason);
+        });
+    }
+
+    @AfterEach
+    void shutTheDoor() {
+        door.close();
+    }
+
+    @Test
+    void theAddressTheSettingsCopyOpensTheDrawer() throws Exception {
+        HttpResponse<String> answer = get(LocalHttpServer.openAddress(door.port(), TOKEN));
+        assertEquals(200, answer.statusCode());
+        assertEquals("{\"opened\":true}", answer.body());
+        assertEquals(List.of(DrawerService.REASON_HTTP), opened);
+    }
+
+    @Test
+    void aPostWithTheTokenInItsHeaderOpensTheDrawer() throws Exception {
+        HttpResponse<String> answer = client.send(HttpRequest.newBuilder(at("/open"))
+                .header(LocalHttpServer.TOKEN_HEADER, TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, answer.statusCode());
+        assertEquals(1, opened.size());
+    }
+
+    @Test
+    void noTokenOrAWrongOneOpensNothing() throws Exception {
+        assertEquals(403, get(at("/open").toString()).statusCode());
+        HttpResponse<String> wrong = get(at("/open?token=guess").toString());
+        assertEquals(403, wrong.statusCode());
+        assertTrue(wrong.body().contains("TOKEN"));
+        assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void aBrowsersQuestionIsAllowedAndOpensNothing() throws Exception {
+        HttpResponse<String> answer = client.send(HttpRequest.newBuilder(at("/open?token=" + TOKEN))
+                .method("OPTIONS", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(204, answer.statusCode());
+        assertEquals("*", answer.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+        assertEquals("true", answer.headers().firstValue("Access-Control-Allow-Private-Network").orElse(""));
+        assertTrue(answer.headers().firstValue("Access-Control-Allow-Headers").orElse("").contains(LocalHttpServer.TOKEN_HEADER));
+        assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void statusAnswersWithoutATokenAndOpensNothing() throws Exception {
+        HttpResponse<String> answer = get(at("/status").toString());
+        assertEquals(200, answer.statusCode());
+        assertEquals("{\"running\":true}", answer.body());
+        assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void aDrawerThatDoesNotOpenIsSaidWithItsReason() throws Exception {
+        refusal = new DrawerException(DrawerException.Reason.PRINTER_REFUSED, "XP-80C");
+        HttpResponse<String> failed = get(LocalHttpServer.openAddress(door.port(), TOKEN));
+        assertEquals(502, failed.statusCode());
+        assertEquals("{\"opened\":false,\"error\":\"PRINTER_REFUSED\"}", failed.body());
+
+        refusal = new DrawerException(DrawerException.Reason.NOT_LICENSED, "");
+        assertEquals(403, get(LocalHttpServer.openAddress(door.port(), TOKEN)).statusCode());
+    }
+
+    @Test
+    void aRequestUnderAnotherSitesNameIsRefusedThoughItCarriesTheToken() throws Exception {
+        // What a site does that points a name of its own at 127.0.0.1: the address is ours, the Host is its.
+        String answer = raw("GET /open?token=" + TOKEN + " HTTP/1.1\r\nHost: drawer.attacker.example:" + door.port()
+                + "\r\nConnection: close\r\n\r\n");
+        assertTrue(answer.startsWith("HTTP/1.1 403"), answer);
+        assertTrue(opened.isEmpty());
+
+        String byName = raw("GET /status HTTP/1.1\r\nHost: localhost:" + door.port() + "\r\nConnection: close\r\n\r\n");
+        assertTrue(byName.startsWith("HTTP/1.1 200"), byName);
+    }
+
+    @Test
+    void anUnknownPathOrMethodOpensNothing() throws Exception {
+        assertEquals(404, get(at("/shutdown?token=" + TOKEN).toString()).statusCode());
+        assertEquals(405, client.send(HttpRequest.newBuilder(at("/open?token=" + TOKEN)).DELETE().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+        assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void theDoorListensOnThisComputerAlone() throws Exception {
+        try (ServerSocket probe = new ServerSocket()) {
+            // The port is free on every other address of this computer: the door took loopback only.
+            probe.bind(new java.net.InetSocketAddress(java.net.InetAddress.getLocalHost(), door.port()));
+        } catch (IOException e) {
+            // A computer whose only address is loopback: nothing more to show.
+            assertTrue(java.net.InetAddress.getLocalHost().isLoopbackAddress(), e.getMessage());
+        }
+    }
+
+    @Test
+    void aDoorIsNotOpenedWithoutATokenAndATakenPortIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> new LocalHttpServer(0, " ", reason -> { }));
+        assertThrows(IOException.class, () -> new LocalHttpServer(door.port(), TOKEN, reason -> { }));
+        assertNotEquals(LocalHttpServer.newToken(), LocalHttpServer.newToken());
+        assertEquals(36, LocalHttpServer.newToken().length());
+    }
+
+    @Test
+    void theDoorsSettingsComeBackAndADoorWithNoTokenServesNothing() throws Exception {
+        DrawerConfig drawer = new DrawerConfig(DrawerConfig.Type.PRINTER, "XP-80C", "", 0, "", 0, DrawerKick.standard());
+        Path file = folder.resolve("settings.properties");
+        new Settings(drawer, "", false, "", "", new Settings.Web(true, 18000, "abc")).save(file);
+        assertEquals(new Settings.Web(true, 18000, "abc"), Settings.load(file).web());
+        assertTrue(Settings.load(file).web().serves());
+        assertEquals(false, Settings.defaults().web().serves());
+        assertEquals(false, new Settings.Web(true, 0, "").serves());
+        assertEquals(LocalHttpServer.DEFAULT_PORT, new Settings.Web(true, 0, "").port());
+    }
+
+    private URI at(String path) {
+        return URI.create("http://127.0.0.1:" + door.port() + path);
+    }
+
+    private HttpResponse<String> get(String address) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create(address)).GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private String raw(String request) throws Exception {
+        try (Socket socket = new Socket("127.0.0.1", door.port())) {
+            OutputStream out = socket.getOutputStream();
+            out.write(request.getBytes(StandardCharsets.US_ASCII));
+            out.flush();
+            InputStream in = socket.getInputStream();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+}
