@@ -65,6 +65,21 @@ class AppTest {
     }
 
     @Test
+    void savingReplacesTheSettingsWholeAndLeavesNothingBeside() throws Exception {
+        Path file = folder.resolve("settings.properties");
+        Settings first = new Settings(new DrawerConfig(DrawerConfig.Type.PRINTER, "XP-80C", "", 0, "", 0,
+                DrawerKick.standard()), "F9");
+        Settings second = new Settings(new DrawerConfig(DrawerConfig.Type.NETWORK, "", "10.0.0.7", 9100, "", 0,
+                DrawerKick.standard()), "CTRL+F12");
+        first.save(file);
+        second.save(file);
+        assertEquals(second, Settings.load(file));
+        try (var left = Files.list(folder)) {
+            assertEquals(List.of(file), left.toList(), "no half-written file is left beside the settings");
+        }
+    }
+
+    @Test
     void theWatchedPrinterComesBackAndIsTheDrawersOwnWhenUnnamed() throws Exception {
         DrawerConfig drawer = new DrawerConfig(DrawerConfig.Type.PRINTER, "XP-80C", "", 0, "", 0, DrawerKick.standard());
         Path file = folder.resolve("watch.properties");

@@ -3,12 +3,16 @@ package com.hamza.cashdrawer.app;
 import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerKick;
 
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.Objects;
 import java.util.Properties;
 
@@ -122,12 +126,24 @@ public record Settings(DrawerConfig drawer, String hotkey, boolean watch, String
         stored.setProperty("web", String.valueOf(web.enabled()));
         stored.setProperty("webPort", String.valueOf(web.port()));
         stored.setProperty("webToken", web.token());
-        Path parent = file.toAbsolutePath().getParent();
+        Path target = file.toAbsolutePath();
+        Path parent = target.getParent();
         if (parent != null) {
             Files.createDirectories(parent);
         }
-        try (Writer writer = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
+        // Written beside the file, on the disk, then put in its place in one step: power lost halfway leaves the old
+        // settings whole, never an empty file that reads as the defaults.
+        Path written = target.resolveSibling(target.getFileName() + ".new");
+        try (FileOutputStream out = new FileOutputStream(written.toFile());
+             Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
             stored.store(writer, "Cash Drawer");
+            writer.flush();
+            out.getFD().sync();
+        }
+        try {
+            Files.move(written, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(written, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
