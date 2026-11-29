@@ -4,7 +4,6 @@ import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import com.sun.jna.Structure;
 import com.sun.jna.WString;
-import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Kernel32Util;
 import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.platform.win32.WinNT.HANDLEByReference;
@@ -59,7 +58,7 @@ public final class SpoolerConnection implements DrawerConnection {
         }
         HANDLEByReference opened = new HANDLEByReference();
         if (!Winspool.INSTANCE.OpenPrinterW(new WString(printer), opened, null)) {
-            int error = Kernel32.INSTANCE.GetLastError();
+            int error = Native.getLastError();
             throw new DrawerException(error == ERROR_INVALID_PRINTER_NAME
                     ? DrawerException.Reason.PRINTER_NOT_FOUND : DrawerException.Reason.PRINTER_REFUSED,
                     printer, describe(error));
@@ -123,7 +122,7 @@ public final class SpoolerConnection implements DrawerConnection {
             DocInfo1 document = new DocInfo1(DOCUMENT_NAME, dataType);
             int job = Winspool.INSTANCE.StartDocPrinterW(handle, 1, document);
             if (job == 0) {
-                error = Kernel32.INSTANCE.GetLastError();
+                error = Native.getLastError();
                 if (error == ERROR_INVALID_DATATYPE) {
                     continue;
                 }
@@ -131,11 +130,11 @@ public final class SpoolerConnection implements DrawerConnection {
             }
             try {
                 if (!Winspool.INSTANCE.StartPagePrinter(handle)) {
-                    throw refused(Kernel32.INSTANCE.GetLastError());
+                    throw refused(Native.getLastError());
                 }
                 IntByReference written = new IntByReference();
                 boolean sent = Winspool.INSTANCE.WritePrinter(handle, command, command.length, written);
-                int writeError = sent ? 0 : Kernel32.INSTANCE.GetLastError();
+                int writeError = sent ? 0 : Native.getLastError();
                 Winspool.INSTANCE.EndPagePrinter(handle);
                 if (!sent || written.getValue() != command.length) {
                     throw refused(writeError);
@@ -177,7 +176,7 @@ public final class SpoolerConnection implements DrawerConnection {
         public Optional<SpoolJob.State> state(int job) {
             IntByReference needed = new IntByReference();
             boolean answered = Jobs.INSTANCE.GetJob(handle, job, 1, null, 0, needed);
-            lastError = answered ? 0 : Kernel32.INSTANCE.GetLastError();
+            lastError = answered ? 0 : Native.getLastError();
             if (needed.getValue() <= 0 || (!answered && lastError != ERROR_INSUFFICIENT_BUFFER)) {
                 // ERROR_INVALID_PARAMETER: no such job any more - it printed. A job the spooler will not describe is
                 // read the same way, as before this follow-up existed: the opening is not refused on a guess.
@@ -185,7 +184,7 @@ public final class SpoolerConnection implements DrawerConnection {
             }
             JOB_INFO_1 info = new JOB_INFO_1(needed.getValue());
             if (!Jobs.INSTANCE.GetJob(handle, job, 1, info.getPointer(), needed.getValue(), needed)) {
-                lastError = Kernel32.INSTANCE.GetLastError();
+                lastError = Native.getLastError();
                 return Optional.empty();
             }
             info.read();
@@ -197,7 +196,7 @@ public final class SpoolerConnection implements DrawerConnection {
             if (Jobs.INSTANCE.SetJob(handle, job, 0, null, JOB_CONTROL_DELETE)) {
                 return true;
             }
-            lastError = Kernel32.INSTANCE.GetLastError();
+            lastError = Native.getLastError();
             return false;
         }
 

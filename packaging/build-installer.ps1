@@ -79,6 +79,17 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 $stage = Join-Path $out 'input'
 New-Item -ItemType Directory -Force $stage | Out-Null
 Copy-Item $jar $stage
+# JNA's own DLL, beside the jar: loaded from there, it is not unpacked from the jar to a temporary folder at every
+# start - 60 ms of each "CashDrawerCli open". Taken from the jar itself, so it is always the JNA the jar was built with.
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead($jar)
+try {
+    $dispatch = $zip.Entries | Where-Object { $_.FullName -eq 'com/sun/jna/win32-x86-64/jnidispatch.dll' }
+    if (-not $dispatch) { throw "The jar carries no com/sun/jna/win32-x86-64/jnidispatch.dll." }
+    [IO.Compression.ZipFileExtensions]::ExtractToFile($dispatch, (Join-Path $stage 'jnidispatch.dll'), $true)
+} finally {
+    $zip.Dispose()
+}
 $icon = Join-Path $out 'cash-drawer.ico'
 Invoke-Step 'Icon' { & $java -cp $jar com.hamza.cashdrawer.app.AppIcon $icon }
 
@@ -88,6 +99,7 @@ Invoke-Step 'jpackage' {
         --main-jar cash-drawer.jar --main-class com.hamza.cashdrawer.app.Main `
         --icon $icon --app-version $version --vendor 'Mohamed Salah' `
         --java-options '--enable-native-access=ALL-UNNAMED' --java-options '-Dfile.encoding=UTF-8' `
+        --java-options '-Djna.boot.library.path=$APPDIR' `
         --add-modules $modules `
         --add-launcher "CashDrawerCli=$(Join-Path $PSScriptRoot 'cli-launcher.properties')"
 }

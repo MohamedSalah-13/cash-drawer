@@ -1,10 +1,13 @@
 package com.hamza.cashdrawer.app;
 
-import com.sun.jna.platform.win32.Kernel32;
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.Kernel32Util;
 import com.sun.jna.platform.win32.WinBase;
 import com.sun.jna.platform.win32.WinNT;
 import com.sun.jna.ptr.IntByReference;
+import com.sun.jna.win32.StdCallLibrary;
+import com.sun.jna.win32.W32APIOptions;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -25,6 +28,21 @@ final class AppendOnly {
     private AppendOnly() {
     }
 
+    /**
+     * The three calls of {@code kernel32} this needs. Bound on their own: JNA's whole {@code Kernel32} takes 90 ms to
+     * bind, which every "CashDrawerCli open" would wait for.
+     */
+    interface Files32 extends StdCallLibrary {
+        Files32 INSTANCE = isWindows() ? Native.load("kernel32", Files32.class, W32APIOptions.DEFAULT_OPTIONS) : null;
+
+        WinNT.HANDLE CreateFile(String name, int access, int share, Pointer security, int creation, int flags,
+                                WinNT.HANDLE template);
+
+        boolean WriteFile(WinNT.HANDLE file, byte[] buffer, int length, IntByReference written, Pointer overlapped);
+
+        boolean CloseHandle(WinNT.HANDLE handle);
+    }
+
     /** Appends {@code bytes} to {@code file}, making it when it is not there. */
     static void append(Path file, byte[] bytes) throws IOException {
         if (!isWindows()) {
@@ -33,25 +51,25 @@ final class AppendOnly {
         }
         // Others may read and write it too: the program's own copy, a tray program and a command at once. Excel, which
         // shares only reading, keeps this open from succeeding - which is what the caller is told.
-        WinNT.HANDLE handle = Kernel32.INSTANCE.CreateFile(file.toString(), FILE_APPEND_DATA | SYNCHRONIZE,
+        WinNT.HANDLE handle = Files32.INSTANCE.CreateFile(file.toString(), FILE_APPEND_DATA | SYNCHRONIZE,
                 WinNT.FILE_SHARE_READ | WinNT.FILE_SHARE_WRITE, null, WinNT.OPEN_ALWAYS, WinNT.FILE_ATTRIBUTE_NORMAL,
                 null);
-        if (WinBase.INVALID_HANDLE_VALUE.equals(handle)) {
+        if (handle == null || WinBase.INVALID_HANDLE_VALUE.equals(handle)) {
             throw failure("open", file);
         }
         try {
             IntByReference written = new IntByReference();
-            if (!Kernel32.INSTANCE.WriteFile(handle, bytes, bytes.length, written, null)
+            if (!Files32.INSTANCE.WriteFile(handle, bytes, bytes.length, written, null)
                     || written.getValue() != bytes.length) {
                 throw failure("write", file);
             }
         } finally {
-            Kernel32.INSTANCE.CloseHandle(handle);
+            Files32.INSTANCE.CloseHandle(handle);
         }
     }
 
     private static IOException failure(String what, Path file) {
-        int error = Kernel32.INSTANCE.GetLastError();
+        int error = Native.getLastError();
         String why = error == ERROR_SHARING_VIOLATION ? "another program has it open" : Kernel32Util.formatMessage(error).strip();
         return new IOException("Could not " + what + " " + file + " to add to it: " + why);
     }
