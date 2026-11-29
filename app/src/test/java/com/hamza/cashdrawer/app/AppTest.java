@@ -152,6 +152,25 @@ class AppTest {
         }
     }
 
+    @Test
+    void everyWordTheProgramAsksForIsInTheBundle() throws Exception {
+        // Messages.text answers a missing key with the key itself, so a typo shows on screen instead of failing.
+        ResourceBundle bundle = ResourceBundle.getBundle("com.hamza.cashdrawer.app.messages");
+        // Every literal shaped like a key; a prefix that a name is added to ends with a dot and is left out. AppPaths
+        // names files - settings.properties, tray.lock - not words.
+        java.util.regex.Pattern asked = java.util.regex.Pattern.compile("\"((?:app|tray|settings|pin|dialog)\\.[A-Za-z.]*[A-Za-z])\"");
+        try (var sources = Files.walk(Path.of("src/main/java"))) {
+            for (Path source : sources.filter(p -> p.toString().endsWith(".java"))
+                    .filter(p -> !p.endsWith("AppPaths.java")).toList()) {
+                var found = asked.matcher(Files.readString(source));
+                while (found.find()) {
+                    String key = found.group(1);
+                    assertDoesNotThrow(() -> bundle.getString(key), source.getFileName() + ": " + key);
+                }
+            }
+        }
+    }
+
     private static PrintStream quiet() {
         return new PrintStream(new ByteArrayOutputStream());
     }

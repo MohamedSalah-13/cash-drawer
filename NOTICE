@@ -1,0 +1,24 @@
+Cash Drawer
+Copyright (c) 2026 Mohamed Salah
+
+Cash Drawer's own source code is under the MIT License (see LICENSE).
+
+The program also uses two libraries by the same author that are NOT open source:
+
+  desktop-updater  https://github.com/MohamedSalah-13/desktop-updater
+  app-icons        https://github.com/MohamedSalah-13/app-icons
+
+Both are "All rights reserved": their source can be read, but using, copying or distributing them needs the
+copyright holder's written permission. The copyright holder gives that permission for their use in Cash Drawer:
+building it, running it, and distributing it as Cash Drawer, including the cash-drawer.jar and the installer,
+which carry both libraries inside. The MIT License above does not extend to them; each stays under its own
+licence, and using them in any other program still needs permission. To ask, open an issue in the library's
+repository.
+
+Other libraries, each under its own licence:
+
+  JavaFX            GPL v2 with the Classpath Exception    https://openjfx.io
+  AtlantaFX         MIT                                    https://github.com/mkpaz/atlantafx
+  Ikonli            Apache License 2.0                     https://github.com/kordamp/ikonli
+  JNA               Apache License 2.0 or LGPL 2.1         https://github.com/java-native-access/jna
+  jSerialComm       Apache License 2.0 or LGPL 3.0         https://github.com/Fazecast/jSerialComm

@@ -2,14 +2,16 @@
 
 A small Windows tray program that opens a cash drawer from any point-of-sale or accounting program, with or without printing a receipt.
 
-![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Java](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)
+![JavaFX](https://img.shields.io/badge/JavaFX-27-2E7DAF?logo=openjdk&logoColor=white)
+![AtlantaFX](https://img.shields.io/badge/AtlantaFX-3.0-0969DA)
 ![Maven](https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven&logoColor=white)
-![JNA](https://img.shields.io/badge/JNA-5.17-4B5563)
-![jSerialComm](https://img.shields.io/badge/jSerialComm-2.11-4B5563)
 ![Windows](https://img.shields.io/badge/Windows-10%2B-0078D6)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 **English** | [العربية](README.ar.md)
+
+<img src="docs/screenshots/ar/01-settings.png" alt="The settings window" width="800">
 
 > **Status: experimental.** The automated tests pass, but the program has not yet been tried on a real receipt
 > printer or drawer ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)). Try it on your own hardware
@@ -22,7 +24,8 @@ option that the driver does not have. Cash Drawer sits beside the clock and open
 standard ESC/POS pulse command (`ESC p`) straight to the printer, under the driver.
 
 It is for shop owners and the technicians who set up their tills, and for developers who want the same thing from
-their own Java or web program. The windows are in Arabic; the command line is in English.
+their own Java or web program. The windows are in Arabic, so the pictures here are too; the command line is in
+English.
 
 ## Features
 
@@ -49,9 +52,35 @@ their own Java or web program. The windows are in Arabic; the command line is in
 - Every opening is appended to a CSV log that opens in Excel: the time, the reason, the Windows user and the result.
 - An optional secret number is asked before a manual opening and before the settings. A wrong attempt is logged.
 
+**Updates**
+
+- An installed copy looks for a new release on GitHub shortly after it starts and every six hours, and offers to
+  download and install it. "Check for updates" is in the tray menu and the settings.
+
+## What's New
+
+- The windows are now JavaFX with the AtlantaFX theme and Material Design icons, and the settings show only the
+  fields of the chosen connection.
+- Updates from GitHub Releases ([desktop-updater](https://github.com/MohamedSalah-13/desktop-updater)).
+- The icon files are written by [app-icons](https://github.com/MohamedSalah-13/app-icons) from one drawing.
+- Fixed: the COM port connection could not load its native library on 64-bit Intel/AMD Windows (jSerialComm 2.11.0
+  extracted the ARM library first and could not replace it). It now uses jSerialComm 2.11.4.
+- Cash Drawer is open source under the MIT License; the trial and the licence check are gone.
+
+## Screenshots
+
+| | |
+|---|---|
+| <img src="docs/screenshots/ar/02-settings-network.png" alt="Settings for a network printer" width="400"> | <img src="docs/screenshots/ar/03-secret-number.png" alt="The secret number prompt" width="220"> |
+| A drawer on a network printer | The secret number, asked before a manual opening |
+
 ## Tech Stack
 
-- Java 21, Swing and the AWT system tray
+- Java 25 and JavaFX 27 for the windows, with the AWT system tray (JavaFX has none)
+- [AtlantaFX](https://github.com/mkpaz/atlantafx) 3.0 for the theme, [Ikonli](https://github.com/kordamp/ikonli)
+  12.4 with Material Design 2 icons
+- [desktop-updater](https://github.com/MohamedSalah-13/desktop-updater) for updates and
+  [app-icons](https://github.com/MohamedSalah-13/app-icons) for the icon files
 - [JNA](https://github.com/java-native-access/jna) 5.17 for the Windows spooler and the global hotkey
 - [jSerialComm](https://github.com/Fazecast/jSerialComm) 2.11 for serial ports
 - The JDK's own `jdk.httpserver` for the local HTTP address
@@ -65,7 +94,8 @@ Two modules:
 
 ## Getting Started
 
-You need Windows 10 or later, a JDK 21 or later, and Maven.
+You need Windows 10 or later, a JDK 25 or later, and Maven. desktop-updater and app-icons come from
+[JitPack](https://jitpack.io), so the first build needs the internet.
 
 ```
 mvn clean package
@@ -94,7 +124,40 @@ It installs to `Program Files\CashDrawer`, can start with Windows, and contains:
 - `CashDrawer.exe` - the tray icon.
 - `CashDrawerCli.exe open` - for accounting programs that run a command after saving.
 
-The installer is not code-signed yet, so Windows SmartScreen will warn about it.
+The installer is not code-signed yet, so Windows SmartScreen will warn about it. It installs for the whole computer,
+so installing an update asks for an administrator.
+
+### Publishing a release
+
+Installed copies are offered the newest GitHub release that carries a `CashDrawer-Setup-<version>.exe`. The release
+script builds the installer and publishes it under that name; it needs a clone of
+[desktop-updater](https://github.com/MohamedSalah-13/desktop-updater) beside this repository.
+
+```
+packaging\release.ps1 -DryRun       # builds and names the installer, publishes nothing
+packaging\release.ps1 -CreateTag    # tags v<version> and publishes
+packaging\release.ps1 -VerifyOnly   # which release an installed copy is offered now, and why
+```
+
+What customers see as "What's new" is `docs\release-notes\v<version>.md`.
+
+### Screenshots
+
+The pictures in this README are taken from made-up settings, not from the computer they are taken on:
+
+```
+mvn package
+java -cp "app/target/cash-drawer.jar;app/target/test-classes" com.hamza.cashdrawer.app.Screenshots docs/screenshots/ar
+```
+
+### The icon
+
+The icon is drawn in code (`AppIcon`). After changing the drawing, write the windows' PNGs again; a test fails until
+they match:
+
+```
+java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window app
+```
 
 ### Using the library from Java
 
@@ -154,4 +217,6 @@ code is in [docs/REVIEW.md](docs/REVIEW.md) (Arabic). First in line:
 
 ## License
 
-[MIT](LICENSE).
+Cash Drawer's own code is under the [MIT License](LICENSE). It also uses desktop-updater and app-icons, which are
+not open source: they are used here with their author's permission and stay under their own terms, so
+redistributing them outside Cash Drawer needs that permission too. See [NOTICE](NOTICE).

@@ -14,11 +14,54 @@
     <name>Cash Drawer - app</name>
     <description>The tray program and its command line.</description>
 
+    <repositories>
+        <!-- Central first: with JitPack alone Maven would ask JitPack for every library, and it answers some it does
+             not have with an empty file. -->
+        <repository>
+            <id>central</id>
+            <url>https://repo.maven.apache.org/maven2</url>
+            <snapshots>
+                <enabled>false</enabled>
+            </snapshots>
+        </repository>
+        <!-- desktop-updater and app-icons, straight from their GitHub tags. -->
+        <repository>
+            <id>jitpack.io</id>
+            <url>https://jitpack.io</url>
+        </repository>
+    </repositories>
+
     <dependencies>
         <dependency>
             <groupId>com.hamza.cashdrawer</groupId>
             <artifactId>cash-drawer-core</artifactId>
             <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.openjfx</groupId>
+            <artifactId>javafx-controls</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.mkpaz</groupId>
+            <artifactId>atlantafx-base</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.kordamp.ikonli</groupId>
+            <artifactId>ikonli-javafx</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.kordamp.ikonli</groupId>
+            <artifactId>ikonli-materialdesign2-pack</artifactId>
+        </dependency>
+        <!-- desktop-updater and app-icons are not open source: they are used here with their author's permission.
+             See NOTICE. -->
+        <dependency>
+            <groupId>com.github.MohamedSalah-13</groupId>
+            <artifactId>desktop-updater</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.MohamedSalah-13</groupId>
+            <artifactId>app-icons</artifactId>
         </dependency>
     </dependencies>
 
@@ -44,6 +87,8 @@
                                         <Enable-Native-Access>ALL-UNNAMED</Enable-Native-Access>
                                     </manifestEntries>
                                 </transformer>
+                                <!-- Ikonli finds its icon packs through these. -->
+                                <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>
                             <filters>
                                 <filter>

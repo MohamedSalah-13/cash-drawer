@@ -25,10 +25,17 @@
     </modules>
 
     <properties>
-        <maven.compiler.release>21</maven.compiler.release>
+        <!-- 25: AtlantaFX 3 is built for Java 25 and JavaFX 27. -->
+        <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <jna.version>5.17.0</jna.version>
-        <jserialcomm.version>2.11.0</jserialcomm.version>
+        <!-- 2.11.3 or later: 2.11.0 leaves the wrong processor's DLL read-only and never loads the right one on x64. -->
+        <jserialcomm.version>2.11.4</jserialcomm.version>
+        <javafx.version>27.0.1</javafx.version>
+        <atlantafx.version>3.0.0</atlantafx.version>
+        <ikonli.version>12.4.0</ikonli.version>
+        <desktop-updater.version>v0.6.2</desktop-updater.version>
+        <app-icons.version>v0.10.5</app-icons.version>
         <junit.version>5.11.4</junit.version>
         <!-- Where a build writes. The installer's script names another folder, so packing never meets a jar
              that a running copy of the program holds open. -->
@@ -46,6 +53,36 @@
                 <groupId>com.fazecast</groupId>
                 <artifactId>jSerialComm</artifactId>
                 <version>${jserialcomm.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.openjfx</groupId>
+                <artifactId>javafx-controls</artifactId>
+                <version>${javafx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.mkpaz</groupId>
+                <artifactId>atlantafx-base</artifactId>
+                <version>${atlantafx.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.kordamp.ikonli</groupId>
+                <artifactId>ikonli-javafx</artifactId>
+                <version>${ikonli.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.kordamp.ikonli</groupId>
+                <artifactId>ikonli-materialdesign2-pack</artifactId>
+                <version>${ikonli.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.MohamedSalah-13</groupId>
+                <artifactId>desktop-updater</artifactId>
+                <version>${desktop-updater.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.github.MohamedSalah-13</groupId>
+                <artifactId>app-icons</artifactId>
+                <version>${app-icons.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>

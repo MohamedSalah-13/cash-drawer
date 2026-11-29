@@ -16,9 +16,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $PSScriptRoot 'out'
 $buildDir = 'target-installer'
-# What the program needs of the JDK. jdk.charsets and jdk.localedata are for an Arabic Windows: its own code page and
-# locale are not in java.base.
-$modules = 'java.base,java.desktop,java.logging,jdk.httpserver,jdk.unsupported,jdk.charsets,jdk.localedata'
+# What the program needs of the JDK, as jdeps --print-module-deps reads the jar (jdk.jfr is JavaFX's). jdk.charsets and
+# jdk.localedata are for an Arabic Windows: its own code page and locale are not in java.base.
+$modules = 'java.base,java.desktop,java.logging,jdk.httpserver,jdk.jfr,jdk.unsupported,jdk.charsets,jdk.localedata'
 
 function Invoke-Step([string]$What, [scriptblock]$Run) {
     Write-Host "== $What"

@@ -4,14 +4,16 @@
 
 برنامج ويندوز صغير بجانب الساعة يفتح درج الكاشير من أي برنامج حسابات أو نقطة بيع، بطباعة إيصال أو بدونها.
 
-![Java](https://img.shields.io/badge/Java-21-ED8B00?logo=openjdk&logoColor=white)
+![Java](https://img.shields.io/badge/Java-25-ED8B00?logo=openjdk&logoColor=white)
+![JavaFX](https://img.shields.io/badge/JavaFX-27-2E7DAF?logo=openjdk&logoColor=white)
+![AtlantaFX](https://img.shields.io/badge/AtlantaFX-3.0-0969DA)
 ![Maven](https://img.shields.io/badge/Maven-3.9-C71A36?logo=apachemaven&logoColor=white)
-![JNA](https://img.shields.io/badge/JNA-5.17-4B5563)
-![jSerialComm](https://img.shields.io/badge/jSerialComm-2.11-4B5563)
 ![Windows](https://img.shields.io/badge/Windows-10%2B-0078D6)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 [English](README.md) | **العربية**
+
+<img src="docs/screenshots/ar/01-settings.png" alt="نافذة الإعدادات" width="800">
 
 > **الحالة: تجريبي.** الاختبارات الآلية ناجحة، لكن البرنامج لم يُجرَّب بعد على طابعة إيصالات أو درج حقيقي
 > ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)). جرّبه على أجهزتك قبل الاعتماد عليه، وأخبرنا بما
@@ -50,9 +52,34 @@
 - كل فتح يُكتب في سجل CSV يُفتح في Excel: الوقت، السبب، مستخدم ويندوز، والنتيجة.
 - رقم سري اختياري يُطلب قبل الفتح اليدوي وقبل الإعدادات. المحاولة الخاطئة تُكتب في السجل.
 
+**التحديثات**
+
+- النسخة المثبتة تبحث عن إصدار جديد على GitHub بعد تشغيلها بقليل ثم كل ست ساعات، وتعرض تنزيله وتثبيته. «ابحث عن
+  تحديث» في قائمة الأيقونة وفي الإعدادات.
+
+## الجديد
+
+- النوافذ صارت JavaFX بثيم AtlantaFX وأيقونات Material Design، والإعدادات تعرض خانات طريقة التوصيل المختارة فقط.
+- التحديث من GitHub Releases ([desktop-updater](https://github.com/MohamedSalah-13/desktop-updater)).
+- ملفات الأيقونة تُكتب بمكتبة [app-icons](https://github.com/MohamedSalah-13/app-icons) من رسم واحد.
+- إصلاح: الفتح عبر منفذ COM لم يكن يحمّل مكتبته الأصلية على ويندوز 64 بت لمعالجات Intel و AMD (كانت jSerialComm 2.11.0
+  تستخرج مكتبة ARM أولًا ولا تستطيع استبدالها). صار يستخدم jSerialComm 2.11.4.
+- «درج الكاشير» صار مفتوح المصدر برخصة MIT، وأُزيلت الفترة التجريبية وفحص الترخيص.
+
+## صور
+
+| | |
+|---|---|
+| <img src="docs/screenshots/ar/02-settings-network.png" alt="الإعدادات لطابعة شبكة" width="400"> | <img src="docs/screenshots/ar/03-secret-number.png" alt="طلب الرقم السري" width="220"> |
+| درج على طابعة شبكة | الرقم السري قبل الفتح اليدوي |
+
 ## التقنيات
 
-- Java 21، مع Swing وأيقونة النظام في AWT
+- Java 25 و JavaFX 27 للنوافذ، مع أيقونة النظام في AWT (لا أيقونة نظام في JavaFX)
+- [AtlantaFX](https://github.com/mkpaz/atlantafx) 3.0 للثيم، و [Ikonli](https://github.com/kordamp/ikonli) 12.4
+  بأيقونات Material Design 2
+- [desktop-updater](https://github.com/MohamedSalah-13/desktop-updater) للتحديثات، و
+  [app-icons](https://github.com/MohamedSalah-13/app-icons) لملفات الأيقونة
 - [JNA](https://github.com/java-native-access/jna) 5.17 لطابور الطباعة في ويندوز وللاختصار العام
 - [jSerialComm](https://github.com/Fazecast/jSerialComm) 2.11 لمنافذ COM
 - `jdk.httpserver` من JDK نفسها لعنوان HTTP المحلي
@@ -66,7 +93,8 @@
 
 ## البدء
 
-تحتاج ويندوز 10 أو أحدث، و JDK 21 أو أحدث، و Maven.
+تحتاج ويندوز 10 أو أحدث، و JDK 25 أو أحدث، و Maven. مكتبتا desktop-updater و app-icons تأتيان من
+[JitPack](https://jitpack.io)، فأول بناء يحتاج الإنترنت.
 
 <div dir="ltr">
 
@@ -102,7 +130,51 @@ Inno Setup 6). جهاز العميل لا يحتاج Java. يُثبَّت في `
 - `CashDrawer.exe` - الأيقونة بجانب الساعة.
 - `CashDrawerCli.exe open` - لبرامج الحسابات التي تشغّل أمرًا بعد الحفظ.
 
-ملف التثبيت غير موقَّع رقميًا بعد، فسيحذّر منه Windows SmartScreen.
+ملف التثبيت غير موقَّع رقميًا بعد، فسيحذّر منه Windows SmartScreen. وهو يثبّت البرنامج للجهاز كله، فتثبيت أي تحديث
+يطلب صلاحية المدير.
+
+### نشر إصدار
+
+تُعرض على النسخ المثبتة أحدث نسخة على GitHub Releases فيها ملف `CashDrawer-Setup-<version>.exe`. سكربت النشر يبني ملف
+التثبيت وينشره بهذا الاسم، ويحتاج نسخة من [desktop-updater](https://github.com/MohamedSalah-13/desktop-updater) بجانب
+هذا المستودع.
+
+<div dir="ltr">
+
+```
+packaging\release.ps1 -DryRun       # builds and names the installer, publishes nothing
+packaging\release.ps1 -CreateTag    # tags v<version> and publishes
+packaging\release.ps1 -VerifyOnly   # which release an installed copy is offered now, and why
+```
+
+</div>
+
+ما يراه العميل تحت «ما الجديد» هو `docs\release-notes\v<version>.md`.
+
+### الصور
+
+صور هذا الملف تُؤخذ من إعدادات وطابعات مصطنعة، لا من الجهاز الذي تُؤخذ عليه:
+
+<div dir="ltr">
+
+```
+mvn package
+java -cp "app/target/cash-drawer.jar;app/target/test-classes" com.hamza.cashdrawer.app.Screenshots docs/screenshots/ar
+```
+
+</div>
+
+### الأيقونة
+
+الأيقونة مرسومة بالكود (`AppIcon`). بعد تعديل الرسم اكتب صور النوافذ من جديد؛ أحد الاختبارات يفشل حتى تطابقه:
+
+<div dir="ltr">
+
+```
+java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window app
+```
+
+</div>
 
 ### استخدام المكتبة من Java
 
@@ -168,6 +240,8 @@ const { opened, error } = await r.json();
 
 ## الترخيص
 
-[MIT](LICENSE).
+كود «درج الكاشير» نفسه برخصة [MIT](LICENSE). ويستخدم مكتبتي desktop-updater و app-icons، وهما ليستا مفتوحتي المصدر:
+تُستخدمان هنا بإذن صاحبهما وتبقيان على شروطهما، فإعادة توزيعهما خارج «درج الكاشير» تحتاج هذا الإذن أيضًا. انظر
+[NOTICE](NOTICE).
 
 </div>
