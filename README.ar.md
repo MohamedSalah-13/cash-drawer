@@ -179,7 +179,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### استخدام المكتبة من Java
 
 `core` غير منشورة في مستودع Maven بعد. نفّذ `mvn install` ثم أضف
-`com.hamza.cashdrawer:cash-drawer-core:0.1.0-SNAPSHOT`:
+`com.hamza.cashdrawer:cash-drawer-core:0.1.0`:
 
 <div dir="ltr">
 

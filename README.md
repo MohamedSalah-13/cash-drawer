@@ -162,7 +162,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### Using the library from Java
 
 `core` is not published to a Maven repository yet. Run `mvn install`, then depend on
-`com.hamza.cashdrawer:cash-drawer-core:0.1.0-SNAPSHOT`:
+`com.hamza.cashdrawer:cash-drawer-core:0.1.0`:
 
 ```java
 // A drawer on the Windows printer "XP-80C": pin 2, a 50 ms pulse.
