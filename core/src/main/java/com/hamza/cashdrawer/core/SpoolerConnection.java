@@ -8,11 +8,15 @@ import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.Kernel32Util;
 import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.platform.win32.WinNT.HANDLEByReference;
+import com.sun.jna.platform.win32.Winspool.JOB_INFO_1;
+import com.sun.jna.platform.win32.Winspool.PRINTER_INFO_2;
 import com.sun.jna.ptr.IntByReference;
 import com.sun.jna.ptr.PointerByReference;
 import com.sun.jna.win32.StdCallLibrary;
+import com.sun.jna.win32.W32APIOptions;
 
 import java.util.Objects;
+import java.util.Optional;
 
 /**
  * The drawer hung on a printer installed in Windows: the command written to the printer's queue as a raw job, through
@@ -21,13 +25,22 @@ import java.util.Objects;
  * <p>This goes under the printer's driver, so it does not need the driver to offer a "cash drawer" option, and it works
  * where {@code javax.print} refuses raw bytes. A version-4 driver refuses the {@code RAW} data type and takes
  * {@code XPS_PASS} instead, so that one is tried second.
+ *
+ * <p>A job in the queue is not yet an open drawer: a printer that is off keeps it, and prints it - opening the drawer -
+ * whenever it comes back. So a paused queue is refused before anything is sent, and the job is followed until the
+ * printer takes it; one the printer does not take is taken out of the queue again (see {@link SpoolJob}).
  */
 public final class SpoolerConnection implements DrawerConnection {
 
     /** The name of the drawer's own job in the queue, by which a watcher of the queue knows it. */
     public static final String DOCUMENT_NAME = "Cash drawer";
     static final int ERROR_INVALID_PRINTER_NAME = 1801;
+    private static final int ERROR_INVALID_PARAMETER = 87;
+    private static final int ERROR_INSUFFICIENT_BUFFER = 122;
     private static final int ERROR_INVALID_DATATYPE = 1804;
+    private static final int PRINTER_STATUS_PAUSED = 0x00000001;
+    private static final int PRINTER_ATTRIBUTE_WORK_OFFLINE = 0x00000400;
+    private static final int JOB_CONTROL_DELETE = 5;
     private static final String[] DATA_TYPES = {"RAW", "XPS_PASS"};
 
     private final String printer;
@@ -53,17 +66,63 @@ public final class SpoolerConnection implements DrawerConnection {
         }
         HANDLE handle = opened.getValue();
         try {
-            write(handle, command);
+            refuseHeld(handle);
+            int job = write(handle, command);
+            follow(handle, job);
         } finally {
             Winspool.INSTANCE.ClosePrinter(handle);
         }
     }
 
-    private void write(HANDLE handle, byte[] command) throws DrawerException {
+    /** A queue Windows itself holds - paused, or set to "use printer offline" - would keep the job: nothing is sent. */
+    private void refuseHeld(HANDLE handle) throws DrawerException {
+        Optional<PRINTER_INFO_2> info = printerInfo(handle);
+        if (info.isEmpty()) {
+            return;
+        }
+        String held = held(info.get().Status, info.get().Attributes);
+        if (held != null) {
+            throw new DrawerException(DrawerException.Reason.PRINTER_NOT_READY, printer, held + "; nothing was sent");
+        }
+    }
+
+    /** Why Windows holds every job of a printer in this state; null when it does not. */
+    static String held(int status, int attributes) {
+        if ((status & PRINTER_STATUS_PAUSED) != 0) {
+            return "the printer is paused in Windows";
+        }
+        if ((attributes & PRINTER_ATTRIBUTE_WORK_OFFLINE) != 0) {
+            return "the printer is set to \"use printer offline\" in Windows";
+        }
+        return null;
+    }
+
+    /** The printer's {@code PRINTER_INFO_2}; empty when Windows does not say, which is no reason to refuse. */
+    private static Optional<PRINTER_INFO_2> printerInfo(HANDLE handle) {
+        try {
+            IntByReference needed = new IntByReference();
+            Jobs.INSTANCE.GetPrinter(handle, 2, null, 0, needed);
+            if (needed.getValue() <= 0) {
+                return Optional.empty();
+            }
+            PRINTER_INFO_2 info = new PRINTER_INFO_2(needed.getValue());
+            if (!Jobs.INSTANCE.GetPrinter(handle, 2, info.getPointer(), needed.getValue(), needed)) {
+                return Optional.empty();
+            }
+            info.read();
+            return Optional.of(info);
+        } catch (RuntimeException | Error e) {
+            return Optional.empty();
+        }
+    }
+
+    /** Writes the command as one job; answers the job's id. */
+    private int write(HANDLE handle, byte[] command) throws DrawerException {
         int error = 0;
         for (String dataType : DATA_TYPES) {
             DocInfo1 document = new DocInfo1(DOCUMENT_NAME, dataType);
-            if (Winspool.INSTANCE.StartDocPrinterW(handle, 1, document) == 0) {
+            int job = Winspool.INSTANCE.StartDocPrinterW(handle, 1, document);
+            if (job == 0) {
                 error = Kernel32.INSTANCE.GetLastError();
                 if (error == ERROR_INVALID_DATATYPE) {
                     continue;
@@ -84,9 +143,68 @@ public final class SpoolerConnection implements DrawerConnection {
             } finally {
                 Winspool.INSTANCE.EndDocPrinter(handle);
             }
-            return;
+            return job;
         }
         throw refused(error);
+    }
+
+    /** Waits for the printer to take the job; a job it does not take is taken out of the queue and refused. */
+    private void follow(HANDLE handle, int job) throws DrawerException {
+        SpoolJob.Outcome outcome;
+        try {
+            outcome = SpoolJob.follow(new SpoolerQueue(handle), job, System::nanoTime, Thread::sleep);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return;
+        }
+        if (outcome instanceof SpoolJob.Outcome.NotTaken notTaken) {
+            String detail = notTaken.why() + (notTaken.removed() ? "; the job was removed from the queue"
+                    : "; the job could not be removed (" + notTaken.removeError() + ") and may still open the drawer later");
+            throw new DrawerException(DrawerException.Reason.PRINTER_NOT_READY, printer, detail);
+        }
+    }
+
+    /** The real queue, through the printer's open handle. */
+    private static final class SpoolerQueue implements SpoolJob.Queue {
+        private final HANDLE handle;
+        private int lastError;
+
+        SpoolerQueue(HANDLE handle) {
+            this.handle = handle;
+        }
+
+        @Override
+        public Optional<SpoolJob.State> state(int job) {
+            IntByReference needed = new IntByReference();
+            boolean answered = Jobs.INSTANCE.GetJob(handle, job, 1, null, 0, needed);
+            lastError = answered ? 0 : Kernel32.INSTANCE.GetLastError();
+            if (needed.getValue() <= 0 || (!answered && lastError != ERROR_INSUFFICIENT_BUFFER)) {
+                // ERROR_INVALID_PARAMETER: no such job any more - it printed. A job the spooler will not describe is
+                // read the same way, as before this follow-up existed: the opening is not refused on a guess.
+                return Optional.empty();
+            }
+            JOB_INFO_1 info = new JOB_INFO_1(needed.getValue());
+            if (!Jobs.INSTANCE.GetJob(handle, job, 1, info.getPointer(), needed.getValue(), needed)) {
+                lastError = Kernel32.INSTANCE.GetLastError();
+                return Optional.empty();
+            }
+            info.read();
+            return Optional.of(new SpoolJob.State(info.Status, info.Position));
+        }
+
+        @Override
+        public boolean delete(int job) {
+            if (Jobs.INSTANCE.SetJob(handle, job, 0, null, JOB_CONTROL_DELETE)) {
+                return true;
+            }
+            lastError = Kernel32.INSTANCE.GetLastError();
+            return false;
+        }
+
+        @Override
+        public String lastError() {
+            return describe(lastError == ERROR_INVALID_PARAMETER ? 0 : lastError);
+        }
     }
 
     private DrawerException refused(int error) {
@@ -134,6 +252,20 @@ public final class SpoolerConnection implements DrawerConnection {
         boolean FindClosePrinterChangeNotification(HANDLE change);
 
         boolean FreePrinterNotifyInfo(Pointer info);
+    }
+
+    /**
+     * The calls that read a printer's and a job's state, with the Unicode names and strings JNA's own structures
+     * ({@link JOB_INFO_1}, {@link PRINTER_INFO_2}) are read with.
+     */
+    interface Jobs extends StdCallLibrary {
+        Jobs INSTANCE = isWindows() ? Native.load("winspool.drv", Jobs.class, W32APIOptions.DEFAULT_OPTIONS) : null;
+
+        boolean GetJob(HANDLE handle, int job, int level, Pointer info, int size, IntByReference needed);
+
+        boolean SetJob(HANDLE handle, int job, int level, Pointer info, int command);
+
+        boolean GetPrinter(HANDLE handle, int level, Pointer info, int size, IntByReference needed);
     }
 
     /** {@code DOC_INFO_1W}. */

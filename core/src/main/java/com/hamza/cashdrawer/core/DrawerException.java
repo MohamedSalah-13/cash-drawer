@@ -12,6 +12,11 @@ public class DrawerException extends Exception {
         PRINTER_NOT_FOUND,
         /** The printer's queue refused the raw bytes. */
         PRINTER_REFUSED,
+        /**
+         * The queue took the command but the printer did not print it - off, out of paper, paused. The job was taken
+         * out of the queue, so the drawer does not open later on its own, unless the detail says it could not be.
+         */
+        PRINTER_NOT_READY,
         /** The settings name no host. */
         NO_HOST,
         /** The network printer did not answer or did not take the bytes. */

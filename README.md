@@ -198,6 +198,11 @@ program. It works while the tray icon is running.
 
 The token is also accepted in the `X-Drawer-Token` header. A wrong token answers `403 TOKEN`.
 
+An opening through a printer installed in Windows is answered once the printer has taken the command. A printer
+that does not take it - off, out of paper, paused - is answered within six seconds with
+`502 {"opened":false,"error":"PRINTER_NOT_READY"}`, and the command is taken out of the printer's queue, so the drawer
+does not open later on its own when the printer comes back.
+
 ```js
 const r = await fetch("http://127.0.0.1:17354/open?token=...", { method: "POST" });
 const { opened, error } = await r.json();
