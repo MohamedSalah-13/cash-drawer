@@ -50,6 +50,8 @@ English.
 **Oversight**
 
 - Every opening is appended to a CSV log that opens in Excel: the time, the reason, the Windows user and the result.
+  "سجل الفتح" in the tray menu opens a copy made at that moment, so Excel never holds the log itself; an opening made
+  while someone has the log open in Excel waits beside it and is written in order once Excel lets go.
 - An optional secret number is asked before a manual opening and before the settings. A wrong attempt is logged.
 
 **Updates**

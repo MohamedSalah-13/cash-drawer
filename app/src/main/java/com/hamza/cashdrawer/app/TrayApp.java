@@ -18,6 +18,7 @@ import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -43,7 +44,8 @@ final class TrayApp {
     private static final String RELEASES = "MohamedSalah-13/cash-drawer";
     private static final String INSTALLER = "CashDrawer-Setup-*.exe";
 
-    private final DrawerService service = new DrawerService(new OpenLog(AppPaths.logFile()));
+    private final OpenLog log = new OpenLog(AppPaths.logFile());
+    private final DrawerService service = new DrawerService(log);
     /** One opening at a time, off the JavaFX thread and off the key's. */
     private final ExecutorService openings = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "cash-drawer-open");
@@ -367,13 +369,18 @@ final class TrayApp {
         return updater.currentVersion().map(Object::toString).orElse(Messages.text("settings.updates.dev"));
     }
 
+    /**
+     * Opens a copy of the log, made now: Excel keeps the file it opened from being written, and the copy is what it
+     * holds, never the log the next opening goes into.
+     */
     private void showLog() {
-        if (!Files.exists(AppPaths.logFile())) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.log.none"), TrayIcon.MessageType.INFO);
-            return;
-        }
         try {
-            Desktop.getDesktop().open(AppPaths.logFile().toFile());
+            Optional<Path> copy = log.copyForReading(Path.of(System.getProperty("java.io.tmpdir"), "CashDrawer"));
+            if (copy.isEmpty()) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.log.none"), TrayIcon.MessageType.INFO);
+                return;
+            }
+            Desktop.getDesktop().open(copy.get().toFile());
         } catch (Exception e) {
             icon.displayMessage(Messages.text("app.name"), String.valueOf(e.getMessage()), TrayIcon.MessageType.ERROR);
         }
