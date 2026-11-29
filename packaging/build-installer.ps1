@@ -5,12 +5,20 @@ Setup around it (Inno Setup 6). The customer's computer needs no Java.
   packaging\build-installer.ps1                  the Setup
   packaging\build-installer.ps1 -Jdk C:\path     the JDK whose runtime is packed (default: JAVA_HOME)
   packaging\build-installer.ps1 -SkipTests       do not run the tests first
+  packaging\build-installer.ps1 -AnyJdk          pack a JDK other than the one below - for a trial, never a release
+
+The runtime every customer gets is the JDK named here, so a Setup is the same whichever computer builds it. To move to
+a newer one, change these two lines in a commit of its own, and say so in the release notes.
 #>
 param(
     [switch]$SkipTests,
+    [switch]$AnyJdk,
     [string]$Jdk = $env:JAVA_HOME,
     [string]$InnoCompiler = ''
 )
+
+$expectedImplementor = 'Eclipse Adoptium'
+$expectedVersion = '25.0.5'
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -28,7 +36,20 @@ function Invoke-Step([string]$What, [scriptblock]$Run) {
 
 # ---- the tools ----
 if (-not $Jdk -or -not (Test-Path (Join-Path $Jdk 'bin\jpackage.exe'))) {
-    throw "No JDK with jpackage at '$Jdk'. Set JAVA_HOME to a JDK 21 or later, or pass -Jdk."
+    throw "No JDK with jpackage at '$Jdk'. Set JAVA_HOME to $expectedImplementor $expectedVersion, or pass -Jdk."
+}
+# Read from the JDK's release file: "java -version" writes to stderr, which stops a Windows PowerShell 5.1 script.
+$release = @{}
+Get-Content (Join-Path $Jdk 'release') | Where-Object { $_ -match '^(\w+)="?(.*?)"?$' } |
+    ForEach-Object { $release[$Matches[1]] = $Matches[2] }
+$implementor = $release['IMPLEMENTOR']
+$jdkVersion = $release['JAVA_VERSION']
+if ($implementor -ne $expectedImplementor -or $jdkVersion -ne $expectedVersion) {
+    $found = "$implementor $jdkVersion at $Jdk"
+    if (-not $AnyJdk) {
+        throw "The Setup packs $expectedImplementor $expectedVersion, and this JDK is $found. Install that one and pass -Jdk, or change the version this script names."
+    }
+    Write-Warning "Packing $found instead of $expectedImplementor $expectedVersion (-AnyJdk). Do not release this Setup."
 }
 $java = Join-Path $Jdk 'bin\java.exe'
 $jpackage = Join-Path $Jdk 'bin\jpackage.exe'
@@ -43,9 +64,7 @@ if (-not $InnoCompiler -or -not (Test-Path $InnoCompiler)) {
 # ---- the version ----
 [xml]$pom = Get-Content (Join-Path $root 'pom.xml') -Encoding UTF8
 $version = ($pom.project.version -replace '-SNAPSHOT', '')
-# Read from the JDK's release file: "java -version" writes to stderr, which stops a Windows PowerShell 5.1 script.
-$runtime = Get-Content (Join-Path $Jdk 'release') | Where-Object { $_ -match '^(JAVA_VERSION|IMPLEMENTOR)=' }
-Write-Host "Cash Drawer $version, runtime packed from $Jdk ($($runtime -join ', '))"
+Write-Host "Cash Drawer $version, runtime $implementor $jdkVersion from $Jdk"
 
 # ---- the jar ----
 $env:JAVA_HOME = $Jdk
