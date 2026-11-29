@@ -58,6 +58,14 @@ class ConnectionsTest {
     }
 
     @Test
+    void theSerialCommandIsGivenItsTimeOnTheWire() {
+        // ESC p at 9600 baud: 5 bytes of 10 bits, 50 bits, 5.2 ms - rounded up so the last bit is never cut.
+        assertEquals(6, SerialConnection.lineMillis(5, 9600));
+        assertEquals(1, SerialConnection.lineMillis(5, 115200));
+        assertEquals(1, SerialConnection.lineMillis(1, 9600 * 2));
+    }
+
+    @Test
     @EnabledOnOs(OS.WINDOWS)
     void aPrinterWindowsDoesNotHaveIsNotFound() {
         DrawerException refused = assertThrows(DrawerException.class,

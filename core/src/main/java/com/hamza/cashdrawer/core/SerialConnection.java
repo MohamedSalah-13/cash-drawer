@@ -14,6 +14,8 @@ public final class SerialConnection implements DrawerConnection {
 
     public static final int DEFAULT_BAUD = 9600;
     private static final int TIMEOUT_MILLIS = 2000;
+    /** Beyond the bits' own time: the port's hardware buffer, and the driver's reply that the buffer is empty. */
+    private static final int SLACK_MILLIS = 20;
 
     private final String port;
     private final int baud;
@@ -49,9 +51,29 @@ public final class SerialConnection implements DrawerConnection {
             if (written != command.length) {
                 throw new DrawerException(DrawerException.Reason.SERIAL_FAILED, port, "the port did not take the command");
             }
-            serial.flushIOBuffers();
+            // Closing the port clears whatever the driver has not sent yet (jSerialComm calls PurgeComm), so the
+            // command is let out first. flushIOBuffers() would clear it too: it purges, it does not wait.
+            drain(serial, command.length);
         } finally {
             serial.closePort();
         }
+    }
+
+    /** Waits until the driver has handed every byte to the wire, and for the bits to leave it. */
+    private void drain(SerialPort serial, int bytes) {
+        long deadline = System.nanoTime() + TIMEOUT_MILLIS * 1_000_000L;
+        try {
+            while (serial.bytesAwaitingWrite() > 0 && System.nanoTime() < deadline) {
+                Thread.sleep(2);
+            }
+            Thread.sleep(lineMillis(bytes, baud) + SLACK_MILLIS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** How long {@code bytes} take on the wire at {@code baud}: ten bits each, a start bit and a stop bit included. */
+    static long lineMillis(int bytes, int baud) {
+        return (bytes * 10L * 1000 + baud - 1) / baud;
     }
 }
