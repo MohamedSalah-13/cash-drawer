@@ -61,12 +61,23 @@
 
 ## الجديد
 
-- النوافذ صارت JavaFX بثيم AtlantaFX وأيقونات Material Design، والإعدادات تعرض خانات طريقة التوصيل المختارة فقط.
-- التحديث من GitHub Releases ([desktop-updater](https://github.com/MohamedSalah-13/desktop-updater)).
-- ملفات الأيقونة تُكتب بمكتبة [app-icons](https://github.com/MohamedSalah-13/app-icons) من رسم واحد.
-- إصلاح: الفتح عبر منفذ COM لم يكن يحمّل مكتبته الأصلية على ويندوز 64 بت لمعالجات Intel و AMD (كانت jSerialComm 2.11.0
-  تستخرج مكتبة ARM أولًا ولا تستطيع استبدالها). صار يستخدم jSerialComm 2.11.4.
-- «درج الكاشير» صار مفتوح المصدر برخصة MIT، وأُزيلت الفترة التجريبية وفحص الترخيص.
+### 0.2.0
+
+- **الطابعة المطفأة:** الفتح عبر طابعة لا يُحسب إلا بعد أن تأخذ الطابعة الأمر. الطابعة المطفأة أو التي بلا ورق أو
+  المتوقفة يُبلَّغ عنها، ويُلغى الأمر من طابورها حتى لا يفتح الدرج وحده لاحقًا.
+- **الكاشير لا يغيّر الإعدادات ولا السجل:** بحساب ويندوز عادي يقرأ الكاشير الإعدادات ويضيف إلى السجل فقط، وحفظ
+  الإعدادات يطلب من ويندوز مدير الجهاز.
+- **مجلد واحد للجهاز كله:** الإعدادات والسجل انتقلا إلى `%ProgramData%\CashDrawer`، فيشترك فيهما كل مستخدمي ويندوز على
+  الكاشير.
+- **لا يضيع شيء والسجل مفتوح في Excel:** الفتح الذي يحدث أثناءها ينتظر ويُكتب بترتيبه، و«سجل الفتح» يفتح نسخة.
+- **مراقبة الطباعة تتعافى وحدها**، وأيقونة الساعة تُظهر متى توقفت هي أو الاختصار أو عنوان الويب.
+- أصغر من ذلك: أمر منفذ COM لم يعد يُقطع، والإعدادات تُحفظ في خطوة واحدة، والاختصار لم يعد يوقظ المعالج كل 40 مللي
+  ثانية، و `CashDrawerCli open` أسرع بنحو 100 مللي ثانية، وملف التثبيت يحمل Java ثابتة (Eclipse Adoptium 25.0.5).
+
+### 0.1.0
+
+- أول إصدار: نوافذ JavaFX بثيم AtlantaFX وأيقونات Material Design، والتحديث من GitHub Releases، والأيقونة بمكتبة
+  app-icons، ومفتوح المصدر برخصة MIT.
 
 ## صور
 
@@ -181,7 +192,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### استخدام المكتبة من Java
 
 `core` غير منشورة في مستودع Maven بعد. نفّذ `mvn install` ثم أضف
-`com.hamza.cashdrawer:cash-drawer-core:0.1.0`:
+`com.hamza.cashdrawer:cash-drawer-core:0.2.0`:
 
 <div dir="ltr">
 
@@ -198,7 +209,7 @@ new DrawerConfig(DrawerConfig.Type.PRINTER, "XP-80C", "", 0, "", 0, DrawerKick.s
 
 الإعدادات والسجل في `%ProgramData%\CashDrawer`: مجلد واحد للجهاز كله، فكل مستخدمي ويندوز على الكاشير يشتركون في درج
 واحد وإعدادات واحدة وسجل واحد. لا يمسه تحديث ولا إزالة. الإصدار 0.1.0 كان يحفظها في `%APPDATA%\CashDrawer` لكل مستخدم،
-وتُنسخ منه عند أول تشغيل.
+وملف تثبيت 0.2.0 ينسخ ملفات المستخدم الذي يثبّته.
 
 ### الرقم السري
 
@@ -241,13 +252,12 @@ const { opened, error } = await r.json();
 
 ## خارطة الطريق
 
-العمل المفتوح في [الـ issues](https://github.com/MohamedSalah-13/cash-drawer/issues)، ومراجعة كاملة للكود في
-[docs/REVIEW.md](docs/REVIEW.md). الأول في الترتيب:
+العمل المفتوح في [الـ issues](https://github.com/MohamedSalah-13/cash-drawer/issues)، وحالة المشروع في
+[docs/STATUS.md](docs/STATUS.md). الأول في الترتيب:
 
-- التجربة على عتاد حقيقي ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
-- الانتباه للطابعة المطفأة، بدل تسجيل فتح لم يحدث ([#18](https://github.com/MohamedSalah-13/cash-drawer/issues/18)).
-- مراقب طباعة يتعافى وحده ([#19](https://github.com/MohamedSalah-13/cash-drawer/issues/19)).
-- بناء واختبار آلي (CI) ([#4](https://github.com/MohamedSalah-13/cash-drawer/issues/4)).
+- التجربة على طابعة ودرج حقيقيين ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
+- رقم الفاتورة في سجل الفتح ([#23](https://github.com/MohamedSalah-13/cash-drawer/issues/23)).
+- مراقبة إيصالات برنامج بعينه باسم المستند ([#12](https://github.com/MohamedSalah-13/cash-drawer/issues/12)).
 
 ## الترخيص
 

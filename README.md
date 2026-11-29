@@ -61,13 +61,26 @@ English.
 
 ## What's New
 
-- The windows are now JavaFX with the AtlantaFX theme and Material Design icons, and the settings show only the
-  fields of the chosen connection.
-- Updates from GitHub Releases ([desktop-updater](https://github.com/MohamedSalah-13/desktop-updater)).
-- The icon files are written by [app-icons](https://github.com/MohamedSalah-13/app-icons) from one drawing.
-- Fixed: the COM port connection could not load its native library on 64-bit Intel/AMD Windows (jSerialComm 2.11.0
-  extracted the ARM library first and could not replace it). It now uses jSerialComm 2.11.4.
-- Cash Drawer is open source under the MIT License; the trial and the licence check are gone.
+### 0.2.0
+
+- **The printer that is off:** an opening through a printer counts only once the printer has taken the command. A
+  printer that is off, out of paper or paused is reported, and the command is taken out of its queue so the drawer
+  does not open later on its own.
+- **The cashier cannot rewrite the settings or the log:** with a standard Windows account, the cashier reads the
+  settings and adds to the log, nothing more; saving the settings asks Windows for an administrator.
+- **One folder for the whole computer:** the settings and the log move to `%ProgramData%\CashDrawer`, so every
+  Windows user of the till shares them.
+- **Nothing lost while Excel has the log open:** openings made meanwhile wait and are written in order; the tray's
+  "opening log" opens a copy.
+- **The print watch recovers by itself** and the tray icon shows when it, the hotkey or the web address stopped.
+- Smaller: the COM port command is no longer cut short, the settings are saved in one step, the hotkey no longer
+  wakes the processor every 40 ms, `CashDrawerCli open` is about 100 ms faster, and the installer packs a fixed Java
+  (Eclipse Adoptium 25.0.5).
+
+### 0.1.0
+
+- The first release: JavaFX windows with AtlantaFX and Material Design icons, updates from GitHub Releases, the icon
+  written by app-icons, open source under the MIT License.
 
 ## Screenshots
 
@@ -164,7 +177,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### Using the library from Java
 
 `core` is not published to a Maven repository yet. Run `mvn install`, then depend on
-`com.hamza.cashdrawer:cash-drawer-core:0.1.0`:
+`com.hamza.cashdrawer:cash-drawer-core:0.2.0`:
 
 ```java
 // A drawer on the Windows printer "XP-80C": pin 2, a 50 ms pulse.
@@ -177,7 +190,8 @@ A drawer that does not open throws a `DrawerException` whose `reason()` says why
 
 The settings and the log live in `%ProgramData%\CashDrawer`: one folder for the whole computer, so every Windows
 user of the till shares one drawer, one set of settings and one log. Neither an upgrade nor an uninstall touches it.
-Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; they are copied over on the first start.
+Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; the installer of 0.2.0 copies the installing user's
+files over.
 
 ### The secret number
 
@@ -220,14 +234,13 @@ without the token. "رمز جديد" (new token) retires the old address.
 
 ## Roadmap
 
-The open work is in the [issues](https://github.com/MohamedSalah-13/cash-drawer/issues), and a full review of the
-code is in [docs/REVIEW.md](docs/REVIEW.md) (Arabic). First in line:
+The open work is in the [issues](https://github.com/MohamedSalah-13/cash-drawer/issues), and the state of the project is
+in [docs/STATUS.md](docs/STATUS.md) (Arabic). First in line:
 
-- Try it on real hardware ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
-- Notice a printer that is off, instead of logging an opening that never happened
-  ([#18](https://github.com/MohamedSalah-13/cash-drawer/issues/18)).
-- Make the print watcher recover by itself ([#19](https://github.com/MohamedSalah-13/cash-drawer/issues/19)).
-- Continuous integration ([#4](https://github.com/MohamedSalah-13/cash-drawer/issues/4)).
+- Try it on a real printer and drawer ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
+- The invoice number in the opening log ([#23](https://github.com/MohamedSalah-13/cash-drawer/issues/23)).
+- Watch only the receipts a program prints, by document name
+  ([#12](https://github.com/MohamedSalah-13/cash-drawer/issues/12)).
 
 ## License
 
