@@ -34,6 +34,38 @@ class PrintWatcherTest {
     }
 
     @Test
+    void theSpoolersDiscardedFlagIsRead() {
+        assertTrue(PrintWatcher.discarded(info(1, entry(JOB, DOCUMENT, 7, "x"))));
+        assertTrue(!PrintWatcher.discarded(info(0, entry(JOB, DOCUMENT, 7, "x"))));
+    }
+
+    @Test
+    void theRefreshAskedForAfterADiscardCarriesItsFlagAndTheSameFields() {
+        Memory type = new Memory(24);
+        Memory plain = PrintWatcher.notifyOptions(type, 0);
+        Memory refresh = PrintWatcher.notifyOptions(type, 1);
+        assertEquals(2, refresh.getInt(0), "PRINTER_NOTIFY_OPTIONS version");
+        assertEquals(0, plain.getInt(4));
+        assertEquals(1, refresh.getInt(4), "PRINTER_NOTIFY_OPTIONS_REFRESH");
+        assertEquals(1, refresh.getInt(8), "one type of field asked for");
+        long types = Native.POINTER_SIZE == 8 ? 16 : 12;
+        assertEquals(type, refresh.getPointer(types));
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aWatchOfARealPrinterRunsUntilClosedAndClosingIsNotAnEnd() throws Exception {
+        List<String> printers = Printers.names();
+        org.junit.jupiter.api.Assumptions.assumeFalse(printers.isEmpty(), "this computer has no printer to watch");
+        List<DrawerException> ends = new ArrayList<>();
+        PrintWatcher watcher = PrintWatcher.watch(printers.getFirst(), job -> { }, ends::add);
+        assertTrue(watcher.watching());
+        watcher.close();
+        assertTrue(!watcher.watching(), "the watch stopped");
+        assertTrue(ends.isEmpty(), "a watch that was closed did not end on its own");
+    }
+
+    @Test
     void aPrinterNobodyNamedIsNotWatched() {
         assertEquals(DrawerException.Reason.NO_PRINTER,
                 assertThrows(DrawerException.class, () -> PrintWatcher.watch(" ", job -> { })).reason());

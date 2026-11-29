@@ -53,6 +53,24 @@ public final class AppIcon {
         return DRAWING.render(size);
     }
 
+    /** The tray's icon when something the program does has stopped: the same, with a red mark in its corner. */
+    public static BufferedImage drawWarning(int size) {
+        BufferedImage image = draw(size);
+        Graphics2D g = image.createGraphics();
+        try {
+            g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING, java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+            double side = size * 0.46;
+            double at = size - side;
+            g.setColor(Color.WHITE);
+            g.fill(new java.awt.geom.Ellipse2D.Double(at - size * 0.04, 0, side + size * 0.04, side + size * 0.04));
+            g.setColor(new Color(0xC6, 0x28, 0x28));
+            g.fill(new java.awt.geom.Ellipse2D.Double(at, size * 0.02, side, side));
+        } finally {
+            g.dispose();
+        }
+        return image;
+    }
+
     /** The icons the windows carry, loaded from the resources. */
     public static AppIcons windows() {
         return Windows.ICONS;

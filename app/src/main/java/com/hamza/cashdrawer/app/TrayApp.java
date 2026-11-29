@@ -22,6 +22,9 @@ import java.nio.file.StandardOpenOption;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * The program beside the clock: a menu that opens the drawer, the key that opens it from any window, and the settings.
@@ -32,6 +35,8 @@ final class TrayApp {
 
     /** Jobs this close together are one receipt. */
     private static final long PRINT_QUIET_MILLIS = 2000;
+    /** How long to wait before each new try at a watch that would not start or that stopped; the last repeats. */
+    private static final long[] WATCH_RETRY_SECONDS = {5, 15, 30, 60};
     /** The name the update window and its folder carry. */
     private static final String UPDATER_NAME = "Cash Drawer";
     /** The releases an installed copy looks at, and the installer among each one's files. */
@@ -50,10 +55,27 @@ final class TrayApp {
             .installer(InstallerKind.INNO_SETUP)
             .build();
 
+    /** Starts the print watch again after it failed; a watch that stopped is given back to it. */
+    private final ScheduledExecutorService keeper = Executors.newSingleThreadScheduledExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "cash-drawer-keeper");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Guards the watch, its tries and its generation: the settings, the keeper and the watch's own thread meet here. */
+    private final Object watchLock = new Object();
+
     private volatile Settings settings;
     private TrayIcon icon;
     private GlobalHotkey hotkey;
     private PrintWatcher watcher;
+    /** Counts the watches the settings asked for; a try or an end of an older one is ignored. */
+    private int watchGeneration;
+    private int watchTries;
+    private ScheduledFuture<?> watchRetry;
+    /** What has stopped, for the tray's icon and its tooltip. */
+    private volatile boolean watchDown;
+    private volatile boolean hotkeyDown;
+    private volatile boolean webDown;
     private LocalHttpServer webDoor;
     private volatile long lastPrintOpening;
     /** Touched on the JavaFX thread only. */
@@ -175,40 +197,116 @@ final class TrayApp {
             hotkey = null;
         }
         String text = settings.hotkey();
-        icon.setToolTip(text.isEmpty() ? Messages.text("tray.tooltip.nokey") : Messages.text("tray.tooltip", text));
-        if (text.isEmpty()) {
-            return;
+        hotkeyDown = false;
+        if (!text.isEmpty()) {
+            Optional<Hotkey> parsed = Hotkey.parse(text);
+            if (parsed.isEmpty()) {
+                hotkeyDown = true;
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.hotkey.invalid", text),
+                        TrayIcon.MessageType.WARNING);
+            } else {
+                // The key says nothing when the drawer opens: the cashier hears the drawer.
+                hotkey = GlobalHotkey.register(parsed.get(), () -> openByHand(DrawerService.REASON_HOTKEY, false));
+                if (!hotkey.registered()) {
+                    hotkeyDown = true;
+                    icon.displayMessage(Messages.text("app.name"), Messages.text("tray.hotkey.failed", text),
+                            TrayIcon.MessageType.WARNING);
+                }
+            }
         }
-        Optional<Hotkey> parsed = Hotkey.parse(text);
-        if (parsed.isEmpty()) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.hotkey.invalid", text),
-                    TrayIcon.MessageType.WARNING);
-            return;
-        }
-        // The key says nothing when the drawer opens: the cashier hears the drawer.
-        hotkey = GlobalHotkey.register(parsed.get(), () -> openByHand(DrawerService.REASON_HOTKEY, false));
-        if (!hotkey.registered()) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.hotkey.failed", text),
-                    TrayIcon.MessageType.WARNING);
-        }
+        showHealth();
     }
 
     /** Starts, moves or stops the watch of the printer whose jobs open the drawer, as the settings now say. */
     private void watchPrinter() {
-        if (watcher != null) {
-            watcher.close();
-            watcher = null;
+        synchronized (watchLock) {
+            watchGeneration++;
+            if (watchRetry != null) {
+                watchRetry.cancel(false);
+                watchRetry = null;
+            }
+            if (watcher != null) {
+                watcher.close();
+                watcher = null;
+            }
+            watchTries = 0;
+            boolean wasDown = watchDown;
+            watchDown = false;
+            if (settings.watch()) {
+                startWatch(watchGeneration, wasDown);
+            } else {
+                showHealth();
+            }
         }
-        if (!settings.watch()) {
-            return;
-        }
+    }
+
+    /** One try at the watch; a refusal is said the first time and tried again later. Holds the watch's lock. */
+    private void startWatch(int generation, boolean wasDown) {
         String printer = settings.watchedPrinter();
         try {
-            watcher = PrintWatcher.watch(printer, job -> openForAPrint());
+            watcher = PrintWatcher.watch(printer, job -> openForAPrint(),
+                    failure -> keeper.execute(() -> watchStopped(generation, printer)));
+            watchDown = false;
+            watchTries = 0;
+            if (wasDown) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.back", printer),
+                        TrayIcon.MessageType.INFO);
+            }
         } catch (DrawerException e) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.failed", printer, Messages.of(e)),
-                    TrayIcon.MessageType.WARNING);
+            if (!wasDown) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.failed", printer, Messages.of(e)),
+                        TrayIcon.MessageType.WARNING);
+            }
+            watchDown = true;
+            retryWatch(generation);
         }
+        showHealth();
+    }
+
+    /** The watch ended on its own - the spooler restarted, the printer went: said once, and tried again. */
+    private void watchStopped(int generation, String printer) {
+        synchronized (watchLock) {
+            if (generation != watchGeneration) {
+                return;
+            }
+            watcher = null;
+            watchDown = true;
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.lost", printer),
+                    TrayIcon.MessageType.WARNING);
+            showHealth();
+            retryWatch(generation);
+        }
+    }
+
+    private void retryWatch(int generation) {
+        long seconds = WATCH_RETRY_SECONDS[Math.min(watchTries++, WATCH_RETRY_SECONDS.length - 1)];
+        watchRetry = keeper.schedule(() -> {
+            synchronized (watchLock) {
+                if (generation == watchGeneration) {
+                    watchRetry = null;
+                    startWatch(generation, true);
+                }
+            }
+        }, seconds, TimeUnit.SECONDS);
+    }
+
+    /** The tray's icon and tooltip as things stand: a red mark, and what stopped, while anything has. */
+    private void showHealth() {
+        String key = settings.hotkey();
+        StringBuilder tip = new StringBuilder(key.isEmpty() ? Messages.text("tray.tooltip.nokey")
+                : Messages.text("tray.tooltip", key));
+        if (watchDown) {
+            tip.append('\n').append(Messages.text("tray.problem.watch"));
+        }
+        if (hotkeyDown) {
+            tip.append('\n').append(Messages.text("tray.problem.hotkey"));
+        }
+        if (webDown) {
+            tip.append('\n').append(Messages.text("tray.problem.web"));
+        }
+        boolean down = watchDown || hotkeyDown || webDown;
+        icon.setImage(down ? AppIcon.drawWarning(32) : AppIcon.draw(32));
+        icon.setToolTip(tip.toString());
     }
 
     /** Opens, moves or shuts the door a web program opens the drawer through, as the settings now say. */
@@ -218,16 +316,18 @@ final class TrayApp {
             webDoor = null;
         }
         Settings.Web web = settings.web();
-        if (!web.serves()) {
-            return;
+        webDown = false;
+        if (web.serves()) {
+            try {
+                // The page waits for the answer, so the drawer is opened on the request's own thread.
+                webDoor = new LocalHttpServer(web.port(), web.token(), reason -> service.open(settings.drawer(), reason));
+            } catch (IOException | RuntimeException e) {
+                webDown = true;
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.web.failed", web.port()),
+                        TrayIcon.MessageType.WARNING);
+            }
         }
-        try {
-            // The page waits for the answer, so the drawer is opened on the request's own thread.
-            webDoor = new LocalHttpServer(web.port(), web.token(), reason -> service.open(settings.drawer(), reason));
-        } catch (IOException | RuntimeException e) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.web.failed", web.port()),
-                    TrayIcon.MessageType.WARNING);
-        }
+        showHealth();
     }
 
     /** One opening for a receipt, though a program may send it as two jobs or three. A sale asks no secret number. */
@@ -281,11 +381,15 @@ final class TrayApp {
 
     /** Ends the program: from the menu, or once an update's installer waits for it to close. */
     private void exit() {
+        keeper.shutdownNow();
         if (hotkey != null) {
             hotkey.close();
         }
-        if (watcher != null) {
-            watcher.close();
+        synchronized (watchLock) {
+            watchGeneration++;
+            if (watcher != null) {
+                watcher.close();
+            }
         }
         if (webDoor != null) {
             webDoor.close();

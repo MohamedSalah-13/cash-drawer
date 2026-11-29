@@ -6,6 +6,7 @@ import com.sun.jna.Pointer;
 import com.sun.jna.WString;
 import com.sun.jna.platform.win32.Kernel32;
 import com.sun.jna.platform.win32.WinBase;
+import com.sun.jna.platform.win32.WinError;
 import com.sun.jna.platform.win32.WinNT.HANDLE;
 import com.sun.jna.platform.win32.WinNT.HANDLEByReference;
 import com.sun.jna.ptr.IntByReference;
@@ -28,6 +29,10 @@ import java.util.function.Consumer;
  * {@code JOB_NOTIFY_FIELD_DOCUMENT}), so a job is known by its id and told once, and the drawer's own job - named
  * {@link SpoolerConnection#DOCUMENT_NAME}, whichever process sent it - is never told: a drawer on the watched printer
  * would otherwise open itself for ever.
+ *
+ * <p>When the spooler says it dropped notifications, the watcher asks it again for the whole queue at once: until it
+ * does, the spooler sends nothing more. A watch that ends on its own - the spooler restarted, the printer was removed
+ * - says so to whoever started it, so that it can be started again; it never just stops.
  */
 public final class PrintWatcher implements AutoCloseable {
 
@@ -37,25 +42,31 @@ public final class PrintWatcher implements AutoCloseable {
 
     private static final int PRINTER_CHANGE_ADD_JOB = 0x00000100;
     private static final int PRINTER_NOTIFY_INFO_DISCARDED = 0x01;
+    private static final int PRINTER_NOTIFY_OPTIONS_REFRESH = 0x01;
     private static final short JOB_NOTIFY_TYPE = 0x01;
     private static final short JOB_NOTIFY_FIELD_DOCUMENT = 0x0D;
     private static final int WAIT_MILLIS = 400;
     private static final int REMEMBERED_JOBS = 256;
+    /** Refreshes in a row the spooler may answer with "discarded" again before the watch gives up. */
+    private static final int REFRESH_TRIES = 3;
 
     private final String printer;
     private final Consumer<Job> added;
+    private final Consumer<DrawerException> ended;
     private final Thread thread;
     private final Set<Integer> told = new LinkedHashSet<>();
     private volatile boolean running = true;
     private volatile DrawerException failure;
-    // Kept so the memory the spooler was handed outlives the call that handed it.
+    // Kept so the memory the spooler was handed outlives the calls that handed it.
     private Memory fields;
     private Memory type;
     private Memory options;
+    private Memory refresh;
 
-    private PrintWatcher(String printer, Consumer<Job> added) throws DrawerException {
+    private PrintWatcher(String printer, Consumer<Job> added, Consumer<DrawerException> ended) throws DrawerException {
         this.printer = Objects.requireNonNull(printer, "printer").strip();
         this.added = Objects.requireNonNull(added, "added");
+        this.ended = Objects.requireNonNull(ended, "ended");
         if (this.printer.isEmpty()) {
             throw new DrawerException(DrawerException.Reason.NO_PRINTER, "");
         }
@@ -81,17 +92,32 @@ public final class PrintWatcher implements AutoCloseable {
      * program adds; refused where Windows has no such printer or will not report on it.
      */
     public static PrintWatcher watch(String printer, Consumer<Job> added) throws DrawerException {
-        return new PrintWatcher(printer, added);
+        return watch(printer, added, failure -> { });
+    }
+
+    /**
+     * As {@link #watch(String, Consumer)}, and {@code ended} is told, on the watcher's thread, when the watch stops on
+     * its own after it started. It is not told of {@link #close()}.
+     */
+    public static PrintWatcher watch(String printer, Consumer<Job> added, Consumer<DrawerException> ended)
+            throws DrawerException {
+        return new PrintWatcher(printer, added, ended);
     }
 
     public String printer() {
         return printer;
     }
 
+    /** Whether the watch still runs. */
+    public boolean watching() {
+        return thread.isAlive();
+    }
+
     private void watch(CountDownLatch started) {
         SpoolerConnection.Winspool spool = SpoolerConnection.Winspool.INSTANCE;
         HANDLE printerHandle = null;
         HANDLE change = null;
+        boolean watched = false;
         try {
             HANDLEByReference opened = new HANDLEByReference();
             if (!spool.OpenPrinterW(new WString(printer), opened, null)) {
@@ -104,37 +130,31 @@ public final class PrintWatcher implements AutoCloseable {
             printerHandle = opened.getValue();
             change = spool.FindFirstPrinterChangeNotification(printerHandle, PRINTER_CHANGE_ADD_JOB, 0, documentNames());
             if (change == null || WinBase.INVALID_HANDLE_VALUE.equals(change)) {
-                failure = new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer,
-                        SpoolerConnection.describe(Kernel32.INSTANCE.GetLastError()));
+                failure = refused("FindFirstPrinterChangeNotification", Kernel32.INSTANCE.GetLastError());
                 change = null;
                 return;
             }
+            watched = true;
             started.countDown();
             while (running) {
-                if (Kernel32.INSTANCE.WaitForSingleObject(change, WAIT_MILLIS) != WinBase.WAIT_OBJECT_0) {
+                int waited = Kernel32.INSTANCE.WaitForSingleObject(change, WAIT_MILLIS);
+                if (waited == WinError.WAIT_TIMEOUT) {
                     continue;
                 }
-                IntByReference what = new IntByReference();
-                PointerByReference info = new PointerByReference();
-                if (!spool.FindNextPrinterChangeNotification(change, what, null, info)) {
-                    continue;
+                if (waited != WinBase.WAIT_OBJECT_0) {
+                    throw refused("WaitForSingleObject", Kernel32.INSTANCE.GetLastError());
                 }
-                Pointer data = info.getValue();
-                if (data == null) {
-                    continue;
+                if (!running) {
+                    break;
                 }
-                try {
-                    for (Job job : jobs(data)) {
-                        tell(job);
-                    }
-                } finally {
-                    spool.FreePrinterNotifyInfo(data);
+                if (!next(spool, change, null)) {
+                    refreshAll(spool, change);
                 }
             }
+        } catch (DrawerException e) {
+            failure = e;
         } catch (Throwable e) {
-            if (failure == null) {
-                failure = new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer, String.valueOf(e), e);
-            }
+            failure = new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer, String.valueOf(e), e);
         } finally {
             started.countDown();
             if (change != null) {
@@ -143,7 +163,61 @@ public final class PrintWatcher implements AutoCloseable {
             if (printerHandle != null) {
                 spool.ClosePrinter(printerHandle);
             }
+            if (watched && running && failure != null) {
+                running = false;
+                try {
+                    ended.accept(failure);
+                } catch (RuntimeException ignored) {
+                    // the listener reports its own failures
+                }
+            }
         }
+    }
+
+    /**
+     * Reads one notification and tells its jobs. False when the spooler says it discarded some: then it sends
+     * nothing more until it is asked for everything with {@code PRINTER_NOTIFY_OPTIONS_REFRESH}.
+     */
+    private boolean next(SpoolerConnection.Winspool spool, HANDLE change, Pointer asked) throws DrawerException {
+        IntByReference what = new IntByReference();
+        PointerByReference info = new PointerByReference();
+        if (!spool.FindNextPrinterChangeNotification(change, what, asked, info)) {
+            throw refused("FindNextPrinterChangeNotification", Kernel32.INSTANCE.GetLastError());
+        }
+        Pointer data = info.getValue();
+        if (data == null) {
+            return true;
+        }
+        try {
+            if (discarded(data)) {
+                return false;
+            }
+            for (Job job : jobs(data)) {
+                tell(job);
+            }
+            return true;
+        } finally {
+            spool.FreePrinterNotifyInfo(data);
+        }
+    }
+
+    /**
+     * Asks for every job in the queue now. A receipt added while notifications were dropped is still there, unless it
+     * printed already; it is told now. Jobs told before are known by their ids and not told again.
+     */
+    private void refreshAll(SpoolerConnection.Winspool spool, HANDLE change) throws DrawerException {
+        for (int tries = 0; tries < REFRESH_TRIES; tries++) {
+            if (next(spool, change, refreshOptions())) {
+                return;
+            }
+        }
+        throw new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer,
+                "the spooler kept discarding its notifications");
+    }
+
+    private DrawerException refused(String call, int error) {
+        return new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer,
+                call + " " + SpoolerConnection.describe(error));
     }
 
     private void tell(Job job) {
@@ -165,22 +239,50 @@ public final class PrintWatcher implements AutoCloseable {
 
     /** {@code PRINTER_NOTIFY_OPTIONS} asking for one field of each job: its document's name. */
     private Pointer documentNames() {
+        if (options == null) {
+            fields = new Memory(2);
+            fields.setShort(0, JOB_NOTIFY_FIELD_DOCUMENT);
+            type = notifyType(fields);
+            options = notifyOptions(type, 0);
+        }
+        return options;
+    }
+
+    /** The same options with {@code PRINTER_NOTIFY_OPTIONS_REFRESH}: everything the queue holds now. */
+    private Pointer refreshOptions() {
+        documentNames();
+        if (refresh == null) {
+            refresh = notifyOptions(type, PRINTER_NOTIFY_OPTIONS_REFRESH);
+        }
+        return refresh;
+    }
+
+    /** {@code PRINTER_NOTIFY_OPTIONS_TYPE}: Type, Reserved0, Reserved1, Reserved2, Count, pFields. */
+    private static Memory notifyType(Memory fields) {
         boolean wide = Native.POINTER_SIZE == 8;
-        fields = new Memory(2);
-        fields.setShort(0, JOB_NOTIFY_FIELD_DOCUMENT);
-        // PRINTER_NOTIFY_OPTIONS_TYPE: Type, Reserved0, Reserved1, Reserved2, Count, pFields.
-        type = new Memory(wide ? 24 : 20);
+        Memory type = new Memory(wide ? 24 : 20);
         type.clear();
         type.setShort(0, JOB_NOTIFY_TYPE);
         type.setInt(12, 1);
         type.setPointer(16, fields);
-        // PRINTER_NOTIFY_OPTIONS: Version, Flags, Count, pTypes.
-        options = new Memory(wide ? 24 : 16);
+        return type;
+    }
+
+    /** {@code PRINTER_NOTIFY_OPTIONS}: Version, Flags, Count, pTypes. */
+    static Memory notifyOptions(Pointer type, int flags) {
+        boolean wide = Native.POINTER_SIZE == 8;
+        Memory options = new Memory(wide ? 24 : 16);
         options.clear();
         options.setInt(0, 2);
+        options.setInt(4, flags);
         options.setInt(8, 1);
         options.setPointer(wide ? 16 : 12, type);
         return options;
+    }
+
+    /** Whether a {@code PRINTER_NOTIFY_INFO} says the spooler dropped notifications. */
+    static boolean discarded(Pointer info) {
+        return (info.getInt(4) & PRINTER_NOTIFY_INFO_DISCARDED) != 0;
     }
 
     /**
@@ -193,9 +295,8 @@ public final class PrintWatcher implements AutoCloseable {
 
     static List<Job> jobs(Pointer info, boolean wide) {
         List<Job> jobs = new ArrayList<>();
-        int flags = info.getInt(4);
         int count = info.getInt(8);
-        if ((flags & PRINTER_NOTIFY_INFO_DISCARDED) != 0 || count <= 0 || count > 4096) {
+        if (discarded(info) || count <= 0 || count > 4096) {
             return jobs;
         }
         // PRINTER_NOTIFY_INFO_DATA: Type, Field, Reserved, Id, then a union of two numbers or a length and a buffer.
