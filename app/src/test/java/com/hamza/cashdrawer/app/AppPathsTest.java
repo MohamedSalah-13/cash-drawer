@@ -45,6 +45,20 @@ class AppPathsTest {
     }
 
     @Test
+    void theInstallersEmptyFilesAreNoSettingsYet() throws Exception {
+        Path user = Files.createDirectories(root.resolve("user"));
+        Path computer = Files.createDirectories(root.resolve("computer"));
+        Files.writeString(user.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(user.resolve("openings.csv"), "time,reason\n");
+        Files.createFile(computer.resolve("settings.properties"));
+        Files.createFile(computer.resolve("openings.csv"));
+
+        assertEquals(2, AppPaths.adopt(user, computer).size());
+        assertEquals("time,reason\n", Files.readString(computer.resolve("openings.csv")));
+        assertEquals("printer=XP-80C\n", Files.readString(computer.resolve("settings.properties")));
+    }
+
+    @Test
     void aUserWhoNeverSetItUpGivesNothing() throws Exception {
         Path computer = root.resolve("computer");
         assertTrue(AppPaths.adopt(root.resolve("nobody"), computer).isEmpty());

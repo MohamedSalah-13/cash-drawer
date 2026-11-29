@@ -13,10 +13,16 @@ account can change anything.
 
 Every file the program writes is made here, because Users may not create files in the folder.
 
+Version 0.1.0 kept the settings and the log in each user's %APPDATA%\CashDrawer. -AdoptFrom names that folder: its
+files are copied in when the folder here has none yet, before the permissions close it - the program itself, run by the
+cashier, could not write them here any more.
+
   packaging\protect-data.ps1 -Folder C:\ProgramData\CashDrawer
+  packaging\protect-data.ps1 -Folder C:\ProgramData\CashDrawer -AdoptFrom C:\Users\Owner\AppData\Roaming\CashDrawer
 #>
 param(
-    [Parameter(Mandatory = $true)] [string]$Folder
+    [Parameter(Mandatory = $true)] [string]$Folder,
+    [string]$AdoptFrom = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +49,21 @@ $files = @{
     'openings.lock'        = 'modify'
     'tray.lock'            = 'modify'
 }
+# A 0.1.0 user's settings and log, where this computer has none of its own yet.
+$here = Join-Path $Folder 'settings.properties'
+$there = if ($AdoptFrom) { Join-Path $AdoptFrom 'settings.properties' } else { '' }
+$empty = -not (Test-Path -LiteralPath $here) -or (Get-Item -LiteralPath $here).Length -eq 0
+if ($there -and (Test-Path -LiteralPath $there) -and $empty) {
+    foreach ($name in @('openings.csv', 'settings.properties')) {
+        $source = Join-Path $AdoptFrom $name
+        $target = Join-Path $Folder $name
+        $targetEmpty = -not (Test-Path -LiteralPath $target) -or (Get-Item -LiteralPath $target).Length -eq 0
+        if ((Test-Path -LiteralPath $source) -and $targetEmpty) {
+            Copy-Item -LiteralPath $source -Destination $target -Force
+        }
+    }
+}
+
 foreach ($name in $files.Keys) {
     $path = Join-Path $Folder $name
     if (-not (Test-Path -LiteralPath $path)) { New-Item -ItemType File -Path $path | Out-Null }

@@ -3,6 +3,7 @@ package com.hamza.cashdrawer.app;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -60,6 +61,10 @@ public final class AppPaths {
      * Copies this user's settings and log from the folder version 0.1.0 used, when the computer's folder has none of
      * its own yet. The old files stay where they are. A failure is said on the console and changes nothing: the
      * program then starts with its defaults, as on a new computer.
+     *
+     * <p>In an installed copy the cashier may not write the computer's settings, so this succeeds only where nobody
+     * protected the folder - a developer's run. The installer does the same copy, as an administrator, with
+     * {@code protect-data.ps1 -AdoptFrom}.
      */
     public static void adoptUserFiles() {
         String named = System.getProperty(DIRECTORY_PROPERTY);
@@ -78,7 +83,8 @@ public final class AppPaths {
     /** Copies the settings and the log from {@code from} where {@code to} lacks them; answers what was copied. */
     static List<Path> adopt(Path from, Path to) throws IOException {
         List<Path> copied = new ArrayList<>();
-        if (!Files.isRegularFile(from.resolve(SETTINGS)) || Files.exists(to.resolve(SETTINGS))) {
+        // The installer makes the computer's files empty; empty is none yet.
+        if (!Files.isRegularFile(from.resolve(SETTINGS)) || filled(to.resolve(SETTINGS))) {
             return copied;
         }
         Files.createDirectories(to);
@@ -86,11 +92,15 @@ public final class AppPaths {
         for (String name : List.of(LOG, SETTINGS)) {
             Path source = from.resolve(name);
             Path target = to.resolve(name);
-            if (Files.isRegularFile(source) && !Files.exists(target)) {
-                Files.copy(source, target);
+            if (Files.isRegularFile(source) && !filled(target)) {
+                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
                 copied.add(target);
             }
         }
         return copied;
+    }
+
+    private static boolean filled(Path file) throws IOException {
+        return Files.exists(file) && Files.size(file) > 0;
     }
 }

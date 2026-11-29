@@ -105,6 +105,30 @@ class DataFolderPermissionsTest {
         assertThrows(AccessDeniedException.class, () -> Files.createFile(folder.resolve("openings (2).csv")));
     }
 
+    @Test
+    void anUpgradeFrom010BringsTheUsersSettingsAndLogBeforeClosingTheFolder() throws Exception {
+        Path user = Files.createDirectories(root.resolve("user-0.1.0"));
+        Files.writeString(user.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(user.resolve("openings.csv"), "﻿time,reason,user,result,detail\n");
+        Path upgraded = root.resolve("upgraded");
+        try {
+            run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    SCRIPT.toAbsolutePath().toString(), "-Folder", upgraded.toString(), "-AdoptFrom", user.toString());
+            assertEquals("printer=XP-80C\n", Files.readString(upgraded.resolve("settings.properties")));
+            assertTrue(Files.readString(upgraded.resolve("openings.csv"), StandardCharsets.UTF_8).contains("time,reason"));
+            assertThrows(AccessDeniedException.class,
+                    () -> Files.writeString(upgraded.resolve("settings.properties"), "secret=\n"), "and closed after");
+
+            // A second install finds settings of its own and copies nothing over them.
+            Files.writeString(user.resolve("settings.properties"), "printer=OLD\n");
+            run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                    SCRIPT.toAbsolutePath().toString(), "-Folder", upgraded.toString(), "-AdoptFrom", user.toString());
+            assertEquals("printer=XP-80C\n", Files.readString(upgraded.resolve("settings.properties")));
+        } finally {
+            run("icacls", upgraded.toString(), "/reset", "/T", "/C", "/Q");
+        }
+    }
+
     private static boolean elevated() throws Exception {
         // S-1-16-12288 is the high integrity level: a process an administrator elevated.
         return run("whoami", "/groups").contains("S-1-16-12288");

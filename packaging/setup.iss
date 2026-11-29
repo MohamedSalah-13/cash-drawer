@@ -64,7 +64,7 @@ Name: "{commonstartup}\{cm:ProgramName}"; Filename: "{app}\CashDrawer.exe"; Task
 
 [Run]
 ; On every install and upgrade, as the administrator installing: the data folder's files and who may write them.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\protect-data.ps1"" -Folder ""{commonappdata}\CashDrawer"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\protect-data.ps1"" -Folder ""{commonappdata}\CashDrawer"" -AdoptFrom ""{userappdata}\CashDrawer"""; Flags: runhidden waituntilterminated
 Filename: "{app}\CashDrawer.exe"; Description: "{cm:RunNow}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
