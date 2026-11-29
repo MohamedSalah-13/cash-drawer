@@ -1,6 +1,6 @@
 ; Cash Drawer's Setup. Built only by build-installer.ps1, which passes the four defines.
-; The settings and the log live in %ProgramData%\CashDrawer, one folder for the whole computer that every user may
-; write: neither an upgrade nor an uninstall touches them.
+; The settings and the log live in %ProgramData%\CashDrawer, one folder for the whole computer: neither an upgrade nor
+; an uninstall touches them. A cashier may read the settings and add to the log; only an administrator changes them.
 
 #ifndef AppVersion
   #error Run packaging\build-installer.ps1, which passes AppVersion, ImageDir, OutDir and IconFile.
@@ -51,17 +51,20 @@ Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
 
 [Dirs]
-; The program runs as the Windows user at the till, not as the administrator who installed it.
-Name: "{commonappdata}\CashDrawer"; Permissions: users-modify; Flags: uninsneveruninstall
+; Its permissions are protect-data.ps1's, set in [Run]: the cashier reads the settings and adds to the log, no more.
+Name: "{commonappdata}\CashDrawer"; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#ImageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "protect-data.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{cm:ProgramName}"; Filename: "{app}\CashDrawer.exe"
 Name: "{commonstartup}\{cm:ProgramName}"; Filename: "{app}\CashDrawer.exe"; Tasks: autostart
 
 [Run]
+; On every install and upgrade, as the administrator installing: the data folder's files and who may write them.
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\protect-data.ps1"" -Folder ""{commonappdata}\CashDrawer"""; Flags: runhidden waituntilterminated
 Filename: "{app}\CashDrawer.exe"; Description: "{cm:RunNow}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]

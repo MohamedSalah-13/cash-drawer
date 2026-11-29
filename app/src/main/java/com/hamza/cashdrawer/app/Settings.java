@@ -3,16 +3,18 @@ package com.hamza.cashdrawer.app;
 import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerKick;
 
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStreamWriter;
 import java.io.Reader;
 import java.io.Writer;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Objects;
 import java.util.Properties;
 
@@ -133,12 +135,15 @@ public record Settings(DrawerConfig drawer, String hotkey, boolean watch, String
         }
         // Written beside the file, on the disk, then put in its place in one step: power lost halfway leaves the old
         // settings whole, never an empty file that reads as the defaults.
+        // In an installed copy only an administrator may write here: a cashier's save fails at once with
+        // AccessDeniedException, which the settings window answers by asking Windows for an administrator.
         Path written = target.resolveSibling(target.getFileName() + ".new");
-        try (FileOutputStream out = new FileOutputStream(written.toFile());
-             Writer writer = new OutputStreamWriter(out, StandardCharsets.UTF_8)) {
+        try (FileChannel channel = FileChannel.open(written, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING);
+             Writer writer = new OutputStreamWriter(Channels.newOutputStream(channel), StandardCharsets.UTF_8)) {
             stored.store(writer, "Cash Drawer");
             writer.flush();
-            out.getFD().sync();
+            channel.force(true);
         }
         try {
             Files.move(written, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);

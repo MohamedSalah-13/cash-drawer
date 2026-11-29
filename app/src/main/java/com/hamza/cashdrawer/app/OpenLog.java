@@ -85,14 +85,14 @@ public final class OpenLog {
     public synchronized Optional<Path> copyForReading(Path folder) throws IOException {
         flush();
         List<String> waiting = waiting();
-        if (!Files.exists(file) && waiting.isEmpty()) {
+        if ((!Files.exists(file) || Files.size(file) == 0) && waiting.isEmpty()) {
             return Optional.empty();
         }
         Files.createDirectories(folder);
         String name = file.getFileName().toString().replaceFirst("\\.csv$", "");
         Path copy = folder.resolve(name + " " + COPY_NAME.format(LocalDateTime.now()) + ".csv");
         StringBuilder text = new StringBuilder();
-        if (Files.exists(file)) {
+        if (Files.exists(file) && Files.size(file) > 0) {
             text.append(Files.readString(file, StandardCharsets.UTF_8));
         } else {
             text.append(BOM).append(HEADER).append(System.lineSeparator());
@@ -122,17 +122,21 @@ public final class OpenLog {
             return;
         }
         if (!waiting.isEmpty()) {
-            Files.deleteIfExists(pendingFile());
+            // Emptied, not deleted: in an installed copy the cashier may not make files in the folder, so a deleted one
+            // could not be made again for the next lines that have to wait.
+            Files.write(pendingFile(), new byte[0]);
         }
     }
 
+    /** Adds lines to the log, never rewriting it: in an installed copy the cashier may only add to it. */
     private void append(List<String> lines) throws IOException {
         StringBuilder text = new StringBuilder();
-        if (!Files.exists(file)) {
+        // The installer makes the log empty; its header comes with the first line.
+        if (!Files.exists(file) || Files.size(file) == 0) {
             text.append(BOM).append(HEADER).append(System.lineSeparator());
         }
         lines.forEach(line -> text.append(line).append(System.lineSeparator()));
-        Files.writeString(file, text, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        AppendOnly.append(file, text.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     private List<String> waiting() throws IOException {

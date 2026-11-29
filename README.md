@@ -185,8 +185,13 @@ In the settings: "الرقم السري للفتح اليدوي". Once set, it i
 hotkey, and before the settings open. Opening with a print job and the `open` command do not ask for it: the first is
 a sale, the second is another program. It is stored hashed (PBKDF2), never as text.
 
-It is a deterrent, not a lock: someone with access to the Windows account can remove it from the settings file
-([#2](https://github.com/MohamedSalah-13/cash-drawer/issues/2)).
+The installer protects it with Windows' own permissions. A cashier who uses a standard Windows account can read the
+settings but not change them: pressing «حفظ» asks Windows for an administrator, and the program writes the
+settings as that administrator. The same cashier can add lines to the opening log but not edit, empty or delete it.
+This holds only for a standard account: a cashier who signs in as a Windows administrator can change anything, so
+give the till's cashier a standard account. Opening with a print job, the `open` command and the HTTP address still
+ask for no secret number - they are other programs - but each opening is in the log, which the cashier cannot
+change.
 
 ### The HTTP address for web programs
 

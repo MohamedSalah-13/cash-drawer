@@ -43,6 +43,10 @@ import org.kordamp.ikonli.materialdesign2.MaterialDesignS;
 import org.kordamp.ikonli.materialdesign2.MaterialDesignU;
 import org.kordamp.ikonli.materialdesign2.MaterialDesignW;
 
+import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -395,6 +399,9 @@ final class SettingsWindow extends Stage {
         read().ifPresent(settings -> {
             try {
                 settings.save(AppPaths.settingsFile());
+            } catch (AccessDeniedException protectedByWindows) {
+                saveAsAdministrator(settings);
+                return;
             } catch (Exception e) {
                 Fx.say(this, Alert.AlertType.ERROR, Messages.text("settings.save.failed", e.getMessage()));
                 return;
@@ -402,6 +409,49 @@ final class SettingsWindow extends Stage {
             saved.accept(settings);
             close();
         });
+    }
+
+    /**
+     * An installed copy's settings are the administrator's: the settings are written to a file of the cashier's own,
+     * and the program, run again as an administrator after Windows asked, puts them in place. Off the JavaFX thread:
+     * Windows' question waits for the person.
+     */
+    private void saveAsAdministrator(Settings settings) {
+        getScene().getRoot().setDisable(true);
+        Thread saving = new Thread(() -> {
+            String failure;
+            Path written = null;
+            try {
+                written = Files.createTempFile("cash-drawer-settings", ".properties");
+                settings.save(written);
+                int code = AsAdministrator.run(List.of("apply-settings", written.toString()));
+                failure = code == Main.OK ? null : Messages.text("settings.save.admin.failed", code);
+            } catch (AsAdministrator.Declined e) {
+                failure = Messages.text("settings.save.declined");
+            } catch (IOException | RuntimeException e) {
+                failure = Messages.text("settings.save.failed", e.getMessage());
+            } finally {
+                if (written != null) {
+                    try {
+                        Files.deleteIfExists(written);
+                    } catch (IOException ignored) {
+                        // a file in the cashier's own temp folder; Windows clears it
+                    }
+                }
+            }
+            String said = failure;
+            Platform.runLater(() -> {
+                getScene().getRoot().setDisable(false);
+                if (said != null) {
+                    Fx.say(this, Alert.AlertType.ERROR, said);
+                    return;
+                }
+                saved.accept(settings);
+                close();
+            });
+        }, "cash-drawer-save");
+        saving.setDaemon(true);
+        saving.start();
     }
 
     /** Puts on the clipboard the one address a web program is given, token and all. */

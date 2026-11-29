@@ -97,7 +97,8 @@ final class TrayApp {
             sayAndWait(Messages.text("tray.running"), Alert.AlertType.INFORMATION);
             return false;
         }
-        boolean firstRun = !Files.exists(AppPaths.settingsFile());
+        // The installer leaves the settings file empty, so that only an administrator may fill it.
+        boolean firstRun = !Files.exists(AppPaths.settingsFile()) || isEmpty(AppPaths.settingsFile());
         try {
             settings = Settings.load(AppPaths.settingsFile());
         } catch (IOException e) {
@@ -406,6 +407,14 @@ final class TrayApp {
         }
         Platform.exit();
         System.exit(0);
+    }
+
+    private static boolean isEmpty(java.nio.file.Path file) {
+        try {
+            return Files.size(file) == 0;
+        } catch (IOException e) {
+            return false;
+        }
     }
 
     private static MenuItem item(String key, Runnable action) {

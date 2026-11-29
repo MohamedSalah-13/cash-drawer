@@ -7,6 +7,7 @@ import com.hamza.cashdrawer.core.SerialConnection;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.Path;
 import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -47,6 +48,7 @@ public final class Main {
                 out.println(AppPaths.directory().toAbsolutePath());
                 yield OK;
             }
+            case "apply-settings" -> applySettings(args, err);
             case "help", "-h", "--help", "/?" -> {
                 usage(out);
                 yield OK;
@@ -104,6 +106,24 @@ public final class Main {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return OK;
+        }
+    }
+
+    /**
+     * Puts the settings a cashier's settings window wrote to {@code args[1]} in place of this computer's. What the
+     * window runs as an administrator, after Windows asked: only an administrator may write the settings.
+     */
+    private static int applySettings(String[] args, PrintStream err) {
+        if (args.length != 2) {
+            err.println("Usage: apply-settings <file>");
+            return USAGE;
+        }
+        try {
+            Settings.load(Path.of(args[1])).save(AppPaths.settingsFile());
+            return OK;
+        } catch (IOException | RuntimeException e) {
+            err.println("The settings were not saved: " + e.getMessage());
+            return FAILED;
         }
     }
 

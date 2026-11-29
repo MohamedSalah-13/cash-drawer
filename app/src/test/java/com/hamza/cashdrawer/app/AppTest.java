@@ -140,6 +140,30 @@ class AppTest {
     }
 
     @Test
+    void theSettingsFileReachesTheAdministratorsRunWhole() {
+        assertEquals("apply-settings", AsAdministrator.quoted("apply-settings"));
+        assertEquals("\"C:\\Users\\Cashier One\\AppData\\Local\\Temp\\s.properties\"",
+                AsAdministrator.quoted("C:\\Users\\Cashier One\\AppData\\Local\\Temp\\s.properties"));
+        assertEquals("\"ends in a folder\\\\\"", AsAdministrator.quoted("ends in a folder\\"));
+        assertEquals("\"say \\\"hi\\\"\"", AsAdministrator.quoted("say \"hi\""));
+        assertEquals("\"\"", AsAdministrator.quoted(""));
+    }
+
+    @Test
+    void theAdministratorsRunPutsTheSettingsInPlace() throws Exception {
+        System.setProperty(AppPaths.DIRECTORY_PROPERTY, folder.resolve("data").toString());
+        Settings chosen = new Settings(new DrawerConfig(DrawerConfig.Type.NETWORK, "", "10.0.0.9", 9100, "", 0,
+                DrawerKick.standard()), "F9");
+        Path written = folder.resolve("from-the-window.properties");
+        chosen.save(written);
+        assertEquals(Main.OK, Main.run(new String[]{"apply-settings", written.toString()},
+                new DrawerService(new OpenLog(folder.resolve("l.csv"))), quiet(), quiet()));
+        assertEquals(chosen, Settings.load(AppPaths.settingsFile()));
+        assertEquals(Main.USAGE, Main.run(new String[]{"apply-settings"},
+                new DrawerService(new OpenLog(folder.resolve("l.csv"))), quiet(), quiet()));
+    }
+
+    @Test
     void anUnknownCommandIsNotRun() {
         assertEquals(Main.USAGE, Main.run(new String[]{"explode"}, new DrawerService(new OpenLog(folder.resolve("l.csv"))),
                 quiet(), quiet()));

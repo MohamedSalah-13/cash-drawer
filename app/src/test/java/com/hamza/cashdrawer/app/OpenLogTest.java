@@ -44,7 +44,7 @@ class OpenLogTest {
 
         log.record("after", true, "");
         assertEquals(List.of("first", "while Excel has it", "and again", "after"), reasons(log.file()));
-        assertFalse(Files.exists(log.pendingFile()), "nothing waits once it is all written");
+        assertEquals(0, Files.size(log.pendingFile()), "nothing waits once it is all written");
     }
 
     @Test
@@ -76,7 +76,7 @@ class OpenLogTest {
         Files.delete(log);
         openings.flush();
         assertEquals(List.of("kept"), reasons(log));
-        assertFalse(Files.exists(openings.pendingFile()));
+        assertEquals(0, Files.size(openings.pendingFile()));
     }
 
     @Test
@@ -85,6 +85,14 @@ class OpenLogTest {
         log.record("tray", true, "");
         String text = Files.readString(log.file(), StandardCharsets.UTF_8);
         assertTrue(text.startsWith("﻿time,reason,user,result,detail"), text);
+    }
+
+    @Test
+    void theInstallersEmptyLogGetsItsHeaderWithTheFirstLine() throws Exception {
+        OpenLog log = new OpenLog(Files.createFile(folder.resolve("openings.csv")));
+        assertTrue(log.copyForReading(folder.resolve("copies")).isEmpty(), "an empty log has nothing to show");
+        log.record("tray", true, "");
+        assertEquals(List.of("tray"), reasons(log.file()));
     }
 
     @Test
