@@ -1,5 +1,6 @@
 ; Cash Drawer's Setup. Built only by build-installer.ps1, which passes the four defines.
-; The settings and the log live in %APPDATA%\CashDrawer: neither an upgrade nor an uninstall touches them.
+; The settings and the log live in %ProgramData%\CashDrawer, one folder for the whole computer that every user may
+; write: neither an upgrade nor an uninstall touches them.
 
 #ifndef AppVersion
   #error Run packaging\build-installer.ps1, which passes AppVersion, ImageDir, OutDir and IconFile.
@@ -48,6 +49,10 @@ Name: "autostart"; Description: "{cm:AutoStart}"
 ; Replaced whole: an upgrade must not leave the older jar or runtime beside the new.
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
+
+[Dirs]
+; The program runs as the Windows user at the till, not as the administrator who installed it.
+Name: "{commonappdata}\CashDrawer"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#ImageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion

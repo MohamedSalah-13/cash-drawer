@@ -173,7 +173,9 @@ A drawer that does not open throws a `DrawerException` whose `reason()` says why
 
 ## Configuration
 
-The settings and the log live in `%APPDATA%\CashDrawer`; neither an upgrade nor an uninstall touches them.
+The settings and the log live in `%ProgramData%\CashDrawer`: one folder for the whole computer, so every Windows
+user of the till shares one drawer, one set of settings and one log. Neither an upgrade nor an uninstall touches it.
+Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; they are copied over on the first start.
 
 ### The secret number
 
