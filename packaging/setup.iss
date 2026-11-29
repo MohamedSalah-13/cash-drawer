@@ -10,7 +10,7 @@
 AppId={{8F2C6B1E-5D47-4A39-9C0E-7B1A2D3E4F56}
 AppName=Cash Drawer
 AppVersion={#AppVersion}
-AppPublisher=Hamza Software
+AppPublisher=Mohamed Salah
 DefaultDirName={autopf}\CashDrawer
 DefaultGroupName=Cash Drawer
 DisableProgramGroupPage=yes

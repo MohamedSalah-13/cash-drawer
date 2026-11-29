@@ -67,7 +67,7 @@ $image = Join-Path $out 'image'
 Invoke-Step 'jpackage' {
     & $jpackage --type app-image --name CashDrawer --dest $image --input $stage `
         --main-jar cash-drawer.jar --main-class com.hamza.cashdrawer.app.Main `
-        --icon $icon --app-version $version --vendor 'Hamza Software' `
+        --icon $icon --app-version $version --vendor 'Mohamed Salah' `
         --java-options '--enable-native-access=ALL-UNNAMED' --java-options '-Dfile.encoding=UTF-8' `
         --add-modules $modules `
         --add-launcher "CashDrawerCli=$(Join-Path $PSScriptRoot 'cli-launcher.properties')"
