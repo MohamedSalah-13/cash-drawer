@@ -2,13 +2,11 @@
 Builds CashDrawer-Setup-x.y.z.exe: the jar, a Windows program with a Java runtime of its own (jpackage), and the
 Setup around it (Inno Setup 6). The customer's computer needs no Java.
 
-  packaging\build-installer.ps1                  the Setup, from a build that carries the licence's public key
-  packaging\build-installer.ps1 -AllowOpenBuild  a Setup that asks for no licence - for a trial on your own machines
+  packaging\build-installer.ps1                  the Setup
   packaging\build-installer.ps1 -Jdk C:\path     the JDK whose runtime is packed (default: JAVA_HOME)
   packaging\build-installer.ps1 -SkipTests       do not run the tests first
 #>
 param(
-    [switch]$AllowOpenBuild,
     [switch]$SkipTests,
     [string]$Jdk = $env:JAVA_HOME,
     [string]$InnoCompiler = ''
@@ -41,15 +39,6 @@ if (-not $InnoCompiler) {
 if (-not $InnoCompiler -or -not (Test-Path $InnoCompiler)) {
     throw 'Inno Setup 6 was not found. Install it from https://jrsoftware.org/isdl.php or pass -InnoCompiler.'
 }
-
-# ---- the licence's key ----
-$keyFile = Join-Path $root 'app\src\main\resources\com\hamza\cashdrawer\app\license.properties'
-$keyLine = Get-Content $keyFile -Encoding UTF8 | Where-Object { $_ -match '^\s*publicKey\s*=' } | Select-Object -First 1
-$hasKey = $keyLine -and (($keyLine -replace '^\s*publicKey\s*=', '').Trim().Length -gt 0)
-if (-not $hasKey -and -not $AllowOpenBuild) {
-    throw "license.properties carries no public key, so this Setup would ask no customer for a licence. Paste the product's public key there, or pass -AllowOpenBuild for a Setup of your own."
-}
-if (-not $hasKey) { Write-Warning 'OPEN BUILD: this Setup asks for no licence. Do not give it to a customer.' }
 
 # ---- the version ----
 [xml]$pom = Get-Content (Join-Path $root 'pom.xml') -Encoding UTF8
@@ -100,4 +89,3 @@ Write-Host ''
 Write-Host "Setup:   $setup"
 Write-Host ("Size:    {0:N1} MB" -f ((Get-Item $setup).Length / 1MB))
 Write-Host "SHA-256: $hash"
-if (-not $hasKey) { Write-Warning 'OPEN BUILD: asks for no licence.' }

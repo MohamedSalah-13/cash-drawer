@@ -119,8 +119,7 @@ public final class LocalHttpServer implements AutoCloseable {
             opener.open(DrawerService.REASON_HTTP);
             answer(exchange, 200, "{\"opened\":true}");
         } catch (DrawerException e) {
-            int status = e.reason() == DrawerException.Reason.NOT_LICENSED ? 403 : 502;
-            answer(exchange, status, "{\"opened\":false,\"error\":\"" + e.reason().name() + "\"}");
+            answer(exchange, 502, "{\"opened\":false,\"error\":\"" + e.reason().name() + "\"}");
         }
     }
 

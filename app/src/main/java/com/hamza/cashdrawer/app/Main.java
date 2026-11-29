@@ -20,7 +20,6 @@ public final class Main {
     static final int OK = 0;
     static final int FAILED = 1;
     static final int USAGE = 2;
-    static final int NOT_LICENSED = 3;
 
     private Main() {
     }
@@ -32,9 +31,7 @@ public final class Main {
             }
             return;
         }
-        Licensing licensing = Licensing.ofThisBuild();
-        System.exit(run(args, new DrawerService(new OpenLog(AppPaths.logFile()),
-                () -> licensing.current().allowsOpening()), System.out, System.err));
+        System.exit(run(args, new DrawerService(new OpenLog(AppPaths.logFile())), System.out, System.err));
     }
 
     /** Runs one command, and answers the process's exit code: 0 done, 1 failed, 2 not a command. */
@@ -75,7 +72,7 @@ public final class Main {
             return OK;
         } catch (DrawerException e) {
             err.println("The drawer did not open: " + e.getMessage());
-            return e.reason() == DrawerException.Reason.NOT_LICENSED ? NOT_LICENSED : FAILED;
+            return FAILED;
         }
     }
 
@@ -123,6 +120,6 @@ public final class Main {
                   ports            list this computer's serial (COM) ports
                   watch [printer]  show each job added to a printer's queue, opening nothing
                   where            print the folder holding the settings and the log
-                Exit code: 0 opened, 1 failed, 2 unknown command, 3 the trial ended and there is no licence.""");
+                Exit code: 0 opened, 1 failed, 2 unknown command.""");
     }
 }

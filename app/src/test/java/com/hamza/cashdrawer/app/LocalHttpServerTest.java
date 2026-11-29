@@ -105,9 +105,6 @@ class LocalHttpServerTest {
         HttpResponse<String> failed = get(LocalHttpServer.openAddress(door.port(), TOKEN));
         assertEquals(502, failed.statusCode());
         assertEquals("{\"opened\":false,\"error\":\"PRINTER_REFUSED\"}", failed.body());
-
-        refusal = new DrawerException(DrawerException.Reason.NOT_LICENSED, "");
-        assertEquals(403, get(LocalHttpServer.openAddress(door.port(), TOKEN)).statusCode());
     }
 
     @Test

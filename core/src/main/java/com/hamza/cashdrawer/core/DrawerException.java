@@ -21,9 +21,7 @@ public class DrawerException extends Exception {
         /** The serial port did not open or did not take the bytes. */
         SERIAL_FAILED,
         /** Sending through the Windows spooler was asked on another system. */
-        NOT_WINDOWS,
-        /** The program that owns the drawer has no licence to open it. */
-        NOT_LICENSED
+        NOT_WINDOWS
     }
 
     private final Reason reason;

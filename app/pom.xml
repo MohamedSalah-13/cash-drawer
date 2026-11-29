@@ -20,13 +20,6 @@
             <artifactId>cash-drawer-core</artifactId>
             <version>${project.version}</version>
         </dependency>
-        <!-- License Manager's own verifier: no dependencies. Installed from its repository with
-             mvn -f client/pom.xml install -->
-        <dependency>
-            <groupId>com.hamza.license</groupId>
-            <artifactId>license-client</artifactId>
-            <version>1.0.0</version>
-        </dependency>
     </dependencies>
 
     <build>

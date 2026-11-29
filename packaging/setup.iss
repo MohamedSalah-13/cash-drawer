@@ -1,5 +1,5 @@
 ; Cash Drawer's Setup. Built only by build-installer.ps1, which passes the four defines.
-; The settings, the log and the licence live in %APPDATA%\CashDrawer: neither an upgrade nor an uninstall touches them.
+; The settings and the log live in %APPDATA%\CashDrawer: neither an upgrade nor an uninstall touches them.
 
 #ifndef AppVersion
   #error Run packaging\build-installer.ps1, which passes AppVersion, ImageDir, OutDir and IconFile.

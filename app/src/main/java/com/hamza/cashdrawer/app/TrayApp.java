@@ -28,9 +28,7 @@ final class TrayApp {
     /** Jobs this close together are one receipt. */
     private static final long PRINT_QUIET_MILLIS = 2000;
 
-    private final Licensing licensing = Licensing.ofThisBuild();
-    private final DrawerService service = new DrawerService(new OpenLog(AppPaths.logFile()),
-            () -> licensing.current().allowsOpening());
+    private final DrawerService service = new DrawerService(new OpenLog(AppPaths.logFile()));
     /** One opening at a time, off the screen's thread and off the key's. */
     private final ExecutorService openings = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "cash-drawer-open");
@@ -45,7 +43,6 @@ final class TrayApp {
     private LocalHttpServer webDoor;
     private volatile long lastPrintOpening;
     private SettingsDialog dialog;
-    private LicenseDialog licenseDialog;
     private boolean askingPin;
     private FileChannel lock;
 
@@ -76,7 +73,6 @@ final class TrayApp {
         menu.addSeparator();
         menu.add(item("tray.settings", this::showSettings));
         menu.add(item("tray.log", this::showLog));
-        menu.add(item("tray.license", this::showLicense));
         menu.addSeparator();
         menu.add(item("tray.exit", this::exit));
 
@@ -92,7 +88,6 @@ final class TrayApp {
         registerHotkey();
         watchPrinter();
         openWebDoor();
-        sayLicense();
         if (firstRun) {
             SwingUtilities.invokeLater(this::showSettings);
         }
@@ -109,19 +104,6 @@ final class TrayApp {
         } catch (IOException | RuntimeException e) {
             return true;
         }
-    }
-
-    /** At start: a trial says its days, and one that ended opens the licence window. Read off the screen's thread. */
-    private void sayLicense() {
-        openings.execute(() -> {
-            Licensing.State now = licensing.current();
-            if (now.kind() == Licensing.Kind.TRIAL) {
-                icon.displayMessage(Messages.text("app.name"), Messages.text("license.state.trial", now.daysLeft()),
-                        TrayIcon.MessageType.INFO);
-            } else if (now.kind() == Licensing.Kind.ENDED) {
-                showLicense();
-            }
-        });
     }
 
     /** An opening a person asked for - the menu, the icon or the key: the secret number first, where one is set. */
@@ -273,17 +255,6 @@ final class TrayApp {
                 openWebDoor();
             });
             dialog.setVisible(true);
-        });
-    }
-
-    private void showLicense() {
-        SwingUtilities.invokeLater(() -> {
-            if (licenseDialog != null && licenseDialog.isDisplayable()) {
-                licenseDialog.toFront();
-                return;
-            }
-            licenseDialog = new LicenseDialog(licensing, () -> { });
-            licenseDialog.setVisible(true);
         });
     }
 
