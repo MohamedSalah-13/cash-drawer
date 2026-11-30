@@ -196,7 +196,9 @@ files over. After 0.2.0, where that user has none, it copies those of the user w
 Windows lets any user make a folder in `%ProgramData%`. A folder that a user other than an administrator made there
 first, or one that others may write to, is not used by the installer: it is renamed `CashDrawer.old-...`, nothing in
 it lost, and its settings and log are copied to the new one. If a program has a file in it open, Setup says that the
-folder could not be protected: close that program and run Setup again.
+folder could not be protected: close that program and run Setup again. If earlier settings or an earlier log cannot be
+copied - a file that cannot be read, or a link - Setup says that too: check the settings and the secret number before
+the program is used. An update from inside the program shows both messages as well.
 
 ### The secret number
 

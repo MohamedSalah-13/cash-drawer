@@ -21,6 +21,10 @@ and the settings and the log are copied from the old one - from plain files only
 administrator's install made is kept; in it, a file that is a link or somebody else's is renamed in the same way. What
 cannot be renamed, because a program has it open, ends the script with an error, which Setup shows.
 
+Exit codes: 0, done. 2, the folder is closed, but settings, a log or lines waiting for it that were there could not be
+carried over to it, because they are a link or cannot be read: without its settings the program has no secret number, so
+Setup says it. Anything else is an error, and the folder may not be closed.
+
 Version 0.1.0 kept the settings and the log in each user's %APPDATA%\CashDrawer. Its files are copied in when the folder
 here has none yet, because the program itself, run by the cashier, cannot write them here. -AdoptFrom names the
 installing user's folder. Where that has none, -AdoptFromProfiles names the registry key that lists the computer's
@@ -319,6 +323,7 @@ public sealed class DataFolder : IDisposable {
     // is none. One that is a link, has a second name or belongs to somebody else is renamed, which says where it went.
     public bool Keep(string name, string permissions, out string aside) {
         aside = null;
+        WasLink = false;
         using (SafeFileHandle file = PlainFile.CreateFileW(path + "\\" + name, ReadControl | WriteDac | PlainFile.ReadAttributes,
                 PlainFile.ShareAll, IntPtr.Zero, PlainFile.OpenExisting, NotFollowed, IntPtr.Zero)) {
             int error = Marshal.GetLastWin32Error();
@@ -338,8 +343,12 @@ public sealed class DataFolder : IDisposable {
             }
         }
         aside = Rename(path + "\\" + name);
+        WasLink = aside == null;
         return false;
     }
+
+    // Whether the last file Keep put out of the way was a link: what it led to is not looked for.
+    public bool WasLink { get; private set; }
 
     // Puts whatever has this name out of the way.
     public void PutAside(string name) {
@@ -471,18 +480,26 @@ function Find-Adopted {
             Open-Adopted $userHome 'AppData\Roaming\CashDrawer\'
         } catch {
             Write-Warning "The 0.1.0 settings in $userHome were passed over: $_"
+            $script:passedOver = $true
         }
     }
 }
 
-# What the file held that was renamed, to copy: nothing when it was empty, a link, or cannot be read.
-function Open-Aside([string]$Path) {
+# What could not be carried over, for the exit code and whoever runs the script by hand.
+$lost = @()
+$passedOver = $false
+function Add-Lost([string]$What) { $script:lost = @($script:lost) + $What }
+
+# What the file of this name held that was renamed, to copy: nothing when it was empty, or is a link or cannot be read,
+# which is a loss.
+function Open-Aside([string]$Name, [string]$Path) {
     try {
         $content = [PlainFile]::OpenFinal($Path)
         if ($content -and $content.Length -gt 0) { return $content }
         if ($content) { $content.Dispose() }
     } catch {
         Write-Warning "Not copied: $_"
+        Add-Lost $Name
     }
 }
 
@@ -490,6 +507,8 @@ Add-Type -TypeDefinition $native
 $Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder).TrimEnd('\')
 $data = New-Object DataFolder $Folder
 if ($data.Reason) { Write-Warning "What was at $Folder was renamed, and a new folder made in its place: $($data.Reason)" }
+# The whole folder was a link: what it led to is not looked for, and may have been an administrator's own arrangement.
+if ($data.Reason -and -not $data.Aside) { Add-Lost 'what the link in the place of the folder led to' }
 $contents = @{}
 $candidates = @()
 try {
@@ -500,7 +519,7 @@ try {
         # A working file holds nothing worth keeping, except the lines waiting for the log.
         if ($name -like '*.lock') { continue }
         if (-not $aside -and $data.Aside) { $aside = $data.Aside + '\' + $name }
-        if ($aside) { $contents[$name] = Open-Aside $aside }
+        if ($aside) { $contents[$name] = Open-Aside $name $aside } elseif ($data.WasLink) { Add-Lost $name }
     }
     # The name an administrator's "Save" writes first: nothing of the kind may be waiting for it.
     $data.PutAside('settings.properties.new')
@@ -517,10 +536,13 @@ try {
                 $adoptedLog = & $empty 'openings.csv'
                 if ($adopted.Log -and $adoptedLog) { $contents['openings.csv'] = $adopted.Log }
                 $contents['settings.properties'] = $adopted.Settings
+            } elseif ($passedOver) {
+                Add-Lost "0.1.0's settings"
             }
         }
     } catch {
         Write-Warning "The 0.1.0 settings were not copied: $_"
+        Add-Lost "0.1.0's settings"
     }
 
     # The log before the settings, as $files has them: settings that arrived without it would make the next install
@@ -536,6 +558,7 @@ try {
                 continue
             } catch {
                 Write-Warning "${name} was not copied: $_"
+                Add-Lost $name
             }
         }
         if ($kept -notcontains $name) { $data.Make($name, $files[$name], $null) }
@@ -547,4 +570,8 @@ try {
         if ($candidate.Log) { $candidate.Log.Dispose() }
     }
     $data.Dispose()
+}
+if ($lost) {
+    Write-Warning "Not carried over: $($lost -join ', ')"
+    exit 2
 }
