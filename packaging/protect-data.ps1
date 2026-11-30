@@ -13,16 +13,20 @@ account can change anything.
 
 Every file the program writes is made here, because Users may not create files in the folder.
 
-Version 0.1.0 kept the settings and the log in each user's %APPDATA%\CashDrawer. -AdoptFrom names that folder: its
-files are copied in when the folder here has none yet, before the permissions close it - the program itself, run by the
-cashier, could not write them here any more.
+Version 0.1.0 kept the settings and the log in each user's %APPDATA%\CashDrawer. Its files are copied in when the folder
+here has none yet, before the permissions close it - the program itself, run by the cashier, could not write them here
+any more. -AdoptFrom names the installing user's folder. Where that has none, -AdoptFromProfiles names the registry key
+that lists the computer's users, and the one who used 0.1.0 last is taken: a cashier with a standard account installs
+with an administrator's password, and the installing user is then that administrator, who may never have used it.
 
   packaging\protect-data.ps1 -Folder C:\ProgramData\CashDrawer
-  packaging\protect-data.ps1 -Folder C:\ProgramData\CashDrawer -AdoptFrom C:\Users\Owner\AppData\Roaming\CashDrawer
+  packaging\protect-data.ps1 -Folder C:\ProgramData\CashDrawer -AdoptFrom C:\Users\Owner\AppData\Roaming\CashDrawer `
+      -AdoptFromProfiles 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList'
 #>
 param(
     [Parameter(Mandatory = $true)] [string]$Folder,
-    [string]$AdoptFrom = ''
+    [string]$AdoptFrom = '',
+    [string]$AdoptFromProfiles = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,19 +53,69 @@ $files = @{
     'openings.lock'        = 'modify'
     'tray.lock'            = 'modify'
 }
-# A 0.1.0 user's settings and log, where this computer has none of its own yet.
-$here = Join-Path $Folder 'settings.properties'
-$there = if ($AdoptFrom) { Join-Path $AdoptFrom 'settings.properties' } else { '' }
-$empty = -not (Test-Path -LiteralPath $here) -or (Get-Item -LiteralPath $here).Length -eq 0
-if ($there -and (Test-Path -LiteralPath $there) -and $empty) {
-    foreach ($name in @('openings.csv', 'settings.properties')) {
-        $source = Join-Path $AdoptFrom $name
-        $target = Join-Path $Folder $name
-        $targetEmpty = -not (Test-Path -LiteralPath $target) -or (Get-Item -LiteralPath $target).Length -eq 0
-        if ((Test-Path -LiteralPath $source) -and $targetEmpty) {
-            Copy-Item -LiteralPath $source -Destination $target -Force
+
+function Test-Empty([string]$Path) {
+    -not (Test-Path -LiteralPath $Path) -or (Get-Item -LiteralPath $Path).Length -eq 0
+}
+
+# Whether $Path, or a folder above it up to $Under, is a link. Another user's folders are that user's to arrange, and an
+# administrator who followed a link there would copy whatever it leads to into a file every user may read.
+function Test-Link([string]$Path, [string]$Under) {
+    $at = $Path
+    while ($at -and $at.Length -gt $Under.TrimEnd('\').Length) {
+        $item = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
+        $at = Split-Path -Parent $at
+    }
+    return $false
+}
+
+# When 0.1.0 was last used from this folder: its log's last line, or its settings' last change.
+function Get-LastUse([string]$From) {
+    @('openings.csv', 'settings.properties') | ForEach-Object { Join-Path $From $_ } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        ForEach-Object { (Get-Item -LiteralPath $_ -Force).LastWriteTimeUtc } | Sort-Object | Select-Object -Last 1
+}
+
+# The folder whose 0.1.0 files this computer takes: the installing user's, or else the last used of the other users'.
+function Find-Adopted {
+    if ($AdoptFrom -and (Test-Path -LiteralPath (Join-Path $AdoptFrom 'settings.properties') -PathType Leaf)) {
+        return $AdoptFrom
+    }
+    if (-not $AdoptFromProfiles -or -not (Test-Path -LiteralPath $AdoptFromProfiles)) { return '' }
+    $found = foreach ($key in Get-ChildItem -LiteralPath $AdoptFromProfiles) {
+        # People's accounts - this computer's, a domain's or Entra ID's - and not the services'.
+        if ($key.PSChildName -notmatch '^S-1-(5-21|12-1)-[\d-]+$') { continue }
+        $userHome = [string]$key.GetValue('ProfileImagePath')
+        if (-not $userHome) { continue }
+        $from = Join-Path $userHome 'AppData\Roaming\CashDrawer'
+        $links = @('settings.properties', 'openings.csv') | Where-Object { Test-Link (Join-Path $from $_) $userHome }
+        if ($links) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $from 'settings.properties') -PathType Leaf)) { continue }
+        [pscustomobject]@{ Folder = $from; LastUse = Get-LastUse $from }
+    }
+    $last = $found | Sort-Object LastUse | Select-Object -Last 1
+    if ($last) { return $last.Folder }
+    return ''
+}
+
+# A 0.1.0 user's settings and log, where this computer has none of its own yet. The log first: settings that arrived
+# without it would make the next install skip it. A copy that fails must not leave the folder open: it is said, and the
+# permissions are set all the same.
+try {
+    if (Test-Empty (Join-Path $Folder 'settings.properties')) {
+        $adopted = Find-Adopted
+        foreach ($name in @('openings.csv', 'settings.properties')) {
+            if (-not $adopted) { break }
+            $source = Join-Path $adopted $name
+            $target = Join-Path $Folder $name
+            if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Test-Empty $target)) {
+                Copy-Item -LiteralPath $source -Destination $target -Force
+            }
         }
     }
+} catch {
+    Write-Warning "The 0.1.0 settings were not copied: $_"
 }
 
 foreach ($name in $files.Keys) {
