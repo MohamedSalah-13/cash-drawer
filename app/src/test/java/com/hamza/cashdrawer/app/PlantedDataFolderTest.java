@@ -10,6 +10,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -42,6 +43,8 @@ class PlantedDataFolderTest {
     private static final Path SCRIPT_020 = Path.of("src", "test", "resources", "protect-data-0.2.0.ps1");
     private static final List<String> FILES = List.of("settings.properties", "openings.csv", "openings.pending.csv",
             "openings.lock", "tray.lock");
+    /** The script's exit code for "closed, but something that stood there was not copied". */
+    private static final int NOT_CARRIED_OVER = 2;
     private static final String EVERYONE = "*S-1-1-0";
     private static final String SYSTEM = "*S-1-5-18";
     private static final String ADMINS = "*S-1-5-32-544";
@@ -87,7 +90,7 @@ class PlantedDataFolderTest {
         List<AclEntry> fileBefore = permissions(victim);
         junction(folder, elsewhere);
 
-        install();
+        installLosing();
         assertFolderIsClosed();
         assertEquals(List.of("openings.csv"), names(elsewhere), "nothing was made where the link leads");
         assertEquals("somebody else's\n", Files.readString(victim));
@@ -107,7 +110,7 @@ class PlantedDataFolderTest {
         run("icacls", folder.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
                 USERS + ":(OI)(CI)RX", "/L");
 
-        install();
+        installLosing();
         assertFolderIsClosed();
         assertEquals(List.of(), names(elsewhere));
     }
@@ -128,7 +131,11 @@ class PlantedDataFolderTest {
         List<AclEntry> before = permissions(victim);
         Files.createLink(folder.resolve(name), victim);
 
-        install();
+        if (name.endsWith(".lock")) {
+            install();
+        } else {
+            installLosing();
+        }
         assertFolderIsClosed();
         assertEquals("", read(name), "a file users may not read was not copied to where they may");
         assertEquals("SECRET\n", Files.readString(victim));
@@ -142,8 +149,9 @@ class PlantedDataFolderTest {
         Path victim = Files.createFile(root.resolve("victim.conf"));
         Files.createDirectory(folder);
         Files.createLink(folder.resolve("settings.properties"), victim);
+        run("icacls", victim.toString(), "/inheritance:r", "/grant:r", "*" + me() + ":F");
 
-        install("-AdoptFrom", user.toString());
+        installLosing("-AdoptFrom", user.toString());
         assertEquals("printer=XP-80C\n", read("settings.properties"));
         assertEquals("", Files.readString(victim));
     }
@@ -179,7 +187,7 @@ class PlantedDataFolderTest {
         Files.createDirectory(folder);
         Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
         junction(folder.resolve("settings.properties"), elsewhere);
-        install();
+        installLosing();
         assertFolderIsClosed();
         assertEquals("", read("settings.properties"));
         assertEquals(List.of(), names(elsewhere));
@@ -288,7 +296,7 @@ class PlantedDataFolderTest {
         Files.createLink(folder.resolve("settings.properties.new"), victim);
         run("icacls", folder.toString(), "/remove:g", "*" + me());
 
-        install();
+        installLosing();
         assertFolderIsClosed();
         assertEquals(List.of(), names(elsewhere));
         assertEquals(before, permissions(victim));
@@ -343,12 +351,83 @@ class PlantedDataFolderTest {
             junction(aside, elsewhere);
             Files.createFile(goOn);
             assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
-            assertEquals(0, install.exitValue(), output());
+            assertEquals(NOT_CARRIED_OVER, install.exitValue(), output());
         } finally {
             install.destroyForcibly().waitFor();
         }
         assertFolderIsClosed();
         assertEquals("", read("settings.properties"));
+    }
+
+    /** An empty settings file has no secret number: nobody may be left to find that out at the till. */
+    @ParameterizedTest
+    @ValueSource(strings = {"settings.properties", "openings.csv", "openings.pending.csv"})
+    void aFileThatCannotBeReadIsSaid(String name) throws Exception {
+        Files.createDirectory(folder);
+        Files.writeString(folder.resolve("settings.properties"), "secret=1\n");
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        Files.writeString(folder.resolve("openings.pending.csv"), "waiting\n");
+        run("icacls", folder.resolve(name).toString(), "/deny", EVERYONE + ":(RD)");
+
+        String said = installLosing();
+        assertFolderIsClosed();
+        assertEquals("", read(name));
+        assertTrue(said.contains(name), said);
+        for (String other : List.of("settings.properties", "openings.csv", "openings.pending.csv")) {
+            assertTrue(other.equals(name) || !read(other).isEmpty(), other + " was copied all the same");
+        }
+        Path old = putAside(programData, "CashDrawer").resolve(name);
+        run("icacls", old.toString(), "/remove:d", EVERYONE);
+        assertFalse(Files.readString(old).isEmpty(), "and nothing was lost");
+    }
+
+    @Test
+    void theInstallingUsersSettingsThatCannotBeReadAreSaid() throws Exception {
+        Path user = Files.createDirectory(root.resolve("user-0.1.0"));
+        Path settings = Files.writeString(user.resolve("settings.properties"), "secret=1\n");
+        run("icacls", settings.toString(), "/deny", EVERYONE + ":(RD)");
+        try {
+            installLosing("-AdoptFrom", user.toString());
+        } finally {
+            run("icacls", settings.toString(), "/remove:d", EVERYONE);
+        }
+        assertFolderIsClosed();
+        assertEquals("", read("settings.properties"));
+    }
+
+    /** 0.2.0's empty settings are open somewhere, so 0.1.0's cannot take their place. */
+    @Test
+    void aCopyThatFailsIsSaid() throws Exception {
+        made020();
+        closed020();
+        Path user = Files.createDirectory(root.resolve("user-0.1.0"));
+        Files.writeString(user.resolve("settings.properties"), "secret=1\n");
+        try (InputStream open = Files.newInputStream(folder.resolve("settings.properties"))) {
+            assertEquals(-1, open.read());
+            installLosing("-AdoptFrom", user.toString());
+        }
+        assertFolderIsClosed();
+        assertEquals("", read("settings.properties"));
+    }
+
+    /** A lock holds nothing: one that cannot be read is no reason to alarm anybody. */
+    @Test
+    void aLockThatCannotBeReadIsNotSaid() throws Exception {
+        Files.createDirectory(folder);
+        Files.writeString(folder.resolve("settings.properties"), "secret=1\n");
+        Files.writeString(folder.resolve("tray.lock"), "x");
+        run("icacls", folder.resolve("tray.lock").toString(), "/deny", EVERYONE + ":(RD)");
+
+        install();
+        assertFolderIsClosed();
+        assertEquals("secret=1\n", read("settings.properties"));
+    }
+
+    /** An error is one thing and a loss another: Setup tells them apart by the number alone. */
+    @Test
+    void aNewComputerLosesNothing() throws Exception {
+        install("-AdoptFrom", root.resolve("nobody").toString());
+        assertFolderIsClosed();
     }
 
     @Test
@@ -366,6 +445,7 @@ class PlantedDataFolderTest {
                     .redirectOutput(root.resolve("output.txt").toFile()).start();
             assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
             assertNotEquals(0, install.exitValue(), "never quietly left as it was");
+            assertNotEquals(NOT_CARRIED_OVER, install.exitValue(), "that would say the folder is closed");
             assertEquals(List.of("held.txt"), names(folder));
         } finally {
             holder.destroyForcibly().waitFor();
@@ -523,6 +603,11 @@ class PlantedDataFolderTest {
         return run(Stream.concat(Stream.of(command(SCRIPT)), Stream.of(more)).toArray(String[]::new));
     }
 
+    /** As {@code install}, where something could not be carried over: the folder is closed, and Setup says so. */
+    private String installLosing(String... more) throws Exception {
+        return runFor(NOT_CARRIED_OVER, Stream.concat(Stream.of(command(SCRIPT)), Stream.of(more)).toArray(String[]::new));
+    }
+
     private String[] command(Path script) {
         return new String[]{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                 script.toAbsolutePath().toString(), "-Folder", folder.toString()};
@@ -557,10 +642,14 @@ class PlantedDataFolderTest {
     }
 
     private static String run(String... command) throws IOException, InterruptedException {
+        return runFor(0, command);
+    }
+
+    private static String runFor(int expected, String... command) throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         int code = process.waitFor();
-        if (code != 0) {
+        if (code != expected) {
             throw new IOException(String.join(" ", command) + " ended with " + code + ": " + output);
         }
         return output;

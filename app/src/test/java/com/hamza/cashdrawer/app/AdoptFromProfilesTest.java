@@ -129,7 +129,7 @@ class AdoptFromProfilesTest {
         run("cmd", "/c", "mklink", "/J", cashier.toString(), elsewhere.toString());
         assertTrue(Files.exists(cashier.resolve("settings.properties")), "the link leads there");
         try {
-            install(admin);
+            installLosing(admin);
             assertEquals("", settings());
         } finally {
             Files.delete(cashier);
@@ -145,7 +145,7 @@ class AdoptFromProfilesTest {
         Files.createDirectories(roaming.getParent());
         run("cmd", "/c", "mklink", "/J", roaming.toString(), elsewhere.toString());
         try {
-            install(admin);
+            installLosing(admin);
             assertEquals("", settings());
         } finally {
             Files.delete(roaming);
@@ -160,7 +160,7 @@ class AdoptFromProfilesTest {
         Files.delete(cashier.resolve("settings.properties"));
         Files.createLink(cashier.resolve("settings.properties"), secret);
 
-        install(admin);
+        installLosing(admin);
         assertEquals("", settings());
     }
 
@@ -238,7 +238,7 @@ class AdoptFromProfilesTest {
         String everyone = "*S-1-1-0";
         run("icacls", settings.toString(), "/deny", everyone + ":(RD)");
         try {
-            install(admin);
+            installLosing(admin);
         } finally {
             run("icacls", settings.toString(), "/remove:d", everyone);
         }
@@ -273,6 +273,11 @@ class AdoptFromProfilesTest {
         run(command(SCRIPT, installingUser));
     }
 
+    /** As {@link #install}, where a user's settings were there and none could be taken: Setup says so. */
+    private void installLosing(Path installingUser) throws Exception {
+        runFor(2, command(SCRIPT, installingUser));
+    }
+
     private String[] command(Path script, Path installingUser) {
         return new String[]{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
                 script.toAbsolutePath().toString(), "-Folder", folder.toString(),
@@ -280,10 +285,14 @@ class AdoptFromProfilesTest {
     }
 
     private static String run(String... command) throws IOException, InterruptedException {
+        return runFor(0, command);
+    }
+
+    private static String runFor(int expected, String... command) throws IOException, InterruptedException {
         Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         int code = process.waitFor();
-        if (code != 0) {
+        if (code != expected) {
             throw new IOException(String.join(" ", command) + " ended with " + code + ": " + output);
         }
         return output;
