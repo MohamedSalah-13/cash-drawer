@@ -15,6 +15,8 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -135,6 +137,92 @@ class AdoptFromProfilesTest {
     }
 
     @Test
+    void aLinkHigherUpIsNotFollowed() throws Exception {
+        Path admin = user(ADMIN);
+        Path elsewhere = root.resolve("elsewhere");
+        used(elsewhere.resolve("CashDrawer"), "SECRET", "2026-11-20T10:00:00Z");
+        Path roaming = user(CASHIER).getParent();
+        Files.createDirectories(roaming.getParent());
+        run("cmd", "/c", "mklink", "/J", roaming.toString(), elsewhere.toString());
+        try {
+            install(admin);
+            assertEquals("", settings());
+        } finally {
+            Files.delete(roaming);
+        }
+    }
+
+    @Test
+    void aSecondNameOfAnotherFileIsNotCopied() throws Exception {
+        Path admin = user(ADMIN);
+        Path secret = Files.writeString(root.resolve("secret.txt"), "SECRET\n");
+        Path cashier = used(user(CASHIER), "CASHIER", "2026-11-20T10:00:00Z");
+        Files.delete(cashier.resolve("settings.properties"));
+        Files.createLink(cashier.resolve("settings.properties"), secret);
+
+        install(admin);
+        assertEquals("", settings());
+    }
+
+    @Test
+    void oneUsersLinkDoesNotHideAnotherUsersSettings() throws Exception {
+        Path admin = user(ADMIN);
+        used(user(CASHIER), "CASHIER", "2026-11-20T10:00:00Z");
+        Path secret = Files.writeString(root.resolve("secret.txt"), "SECRET\n");
+        Path other = Files.createDirectories(user(OTHER));
+        Files.createLink(other.resolve("settings.properties"), secret);
+
+        install(admin);
+        assertEquals("printer=CASHIER\n", settings());
+    }
+
+    /**
+     * The folder is changed for a link after the script has chosen it and before it copies: the script under test says
+     * when it is there, and waits.
+     */
+    @Test
+    void aFolderChangedForALinkMeanwhileIsNotFollowed() throws Exception {
+        Path admin = user(ADMIN);
+        Path elsewhere = used(root.resolve("elsewhere"), "SECRET", "2026-11-20T10:00:00Z");
+        Path cashier = used(user(CASHIER), "CASHIER", "2026-11-20T10:00:00Z");
+        Path chosen = root.resolve("chosen");
+        Path goOn = root.resolve("go-on");
+        String script = Files.readString(SCRIPT);
+        String afterChoosing = "        if ($adopted) {";
+        assertEquals(2, script.split(Pattern.quote(afterChoosing), -1).length, "one place to wait at");
+        Path waiting = Files.writeString(root.resolve("waiting.ps1"), script.replace(afterChoosing,
+                "        New-Item '" + chosen + "' | Out-Null\r\n"
+                        + "        while (-not (Test-Path '" + goOn + "')) { Start-Sleep -Milliseconds 20 }\r\n"
+                        + afterChoosing));
+
+        Process install = new ProcessBuilder(command(waiting, admin)).redirectErrorStream(true)
+                .redirectOutput(root.resolve("output.txt").toFile()).start();
+        Path moved = cashier.resolveSibling("moved");
+        try {
+            Instant until = Instant.now().plusSeconds(60);
+            while (!Files.exists(chosen)) {
+                assertTrue(install.isAlive() && Instant.now().isBefore(until), "the script chose a folder");
+                Thread.sleep(20);
+            }
+            try {
+                Files.move(cashier, moved);
+                run("cmd", "/c", "mklink", "/J", cashier.toString(), elsewhere.toString());
+            } catch (IOException refused) {
+                // Windows does not move a folder whose files are open: that is an answer too.
+            }
+            Files.createFile(goOn);
+            assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
+            assertEquals(0, install.exitValue(), Files.readString(root.resolve("output.txt"), StandardCharsets.ISO_8859_1));
+            assertEquals("printer=CASHIER\n", settings());
+        } finally {
+            install.destroyForcibly().waitFor();
+            if (Files.exists(moved)) {
+                Files.deleteIfExists(cashier);
+            }
+        }
+    }
+
+    @Test
     void aServicesAccountIsNotAUser() throws Exception {
         Path admin = user(ADMIN);
         used(user("S-1-5-18"), "SYSTEM", "2026-11-20T10:00:00Z");
@@ -182,9 +270,13 @@ class AdoptFromProfilesTest {
 
     /** As setup.iss runs it: the installing user's folder, and the list of users. */
     private void install(Path installingUser) throws Exception {
-        run("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", SCRIPT.toAbsolutePath().toString(),
-                "-Folder", folder.toString(), "-AdoptFrom", installingUser.toString(),
-                "-AdoptFromProfiles", "HKCU:\\" + profiles);
+        run(command(SCRIPT, installingUser));
+    }
+
+    private String[] command(Path script, Path installingUser) {
+        return new String[]{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                script.toAbsolutePath().toString(), "-Folder", folder.toString(),
+                "-AdoptFrom", installingUser.toString(), "-AdoptFromProfiles", "HKCU:\\" + profiles};
     }
 
     private static String run(String... command) throws IOException, InterruptedException {

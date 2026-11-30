@@ -58,64 +58,152 @@ function Test-Empty([string]$Path) {
     -not (Test-Path -LiteralPath $Path) -or (Get-Item -LiteralPath $Path).Length -eq 0
 }
 
-# Whether $Path, or a folder above it up to $Under, is a link. Another user's folders are that user's to arrange, and an
-# administrator who followed a link there would copy whatever it leads to into a file every user may read.
-function Test-Link([string]$Path, [string]$Under) {
-    $at = $Path
-    while ($at -and $at.Length -gt $Under.TrimEnd('\').Length) {
-        $item = Get-Item -LiteralPath $at -Force -ErrorAction SilentlyContinue
-        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $true }
-        $at = Split-Path -Parent $at
+# Opens a file in a folder another user may rearrange at any moment, for an administrator to copy into a file every user
+# may read. A check of the path would say nothing about the next time the path is used, so the file is opened once and
+# the open file is asked what it is: a plain file, under no second name (a hard link could be a name of someone else's
+# file), and really where the path says - a link in any folder on the way leads elsewhere. What is copied is then read
+# from that same open file. Identification: a path led to a pipe does not lend the pipe's owner the administrator.
+$plainFile = @'
+using System;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+public static class PlainFile {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
     }
-    return $false
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint how, uint flags, IntPtr template);
+    [DllImport("kernel32.dll")]
+    static extern uint GetFileType(SafeFileHandle file);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out Info info);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+
+    const uint Read = 0x80000000, ReadAttributes = 0x80, OpenExisting = 3;
+    const uint ShareReadWrite = 3, ShareAll = 7; // without 4, nobody deletes or renames it while it is open
+    const uint BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000, Identification = 0x00110000;
+    const uint IsDirectory = 0x10, IsReparsePoint = 0x400, Disk = 1;
+
+    static string FinalPath(SafeFileHandle file) {
+        StringBuilder path = new StringBuilder(32768);
+        uint length = GetFinalPathNameByHandleW(file, path, (uint) path.Capacity, 0);
+        if (length == 0 || length >= path.Capacity) throw new Win32Exception();
+        return path.ToString();
+    }
+
+    // The file at root\below, to read; null when there is none. The root itself may be a link, nothing below it.
+    public static FileStream Open(string root, string below) {
+        string expected;
+        using (SafeFileHandle folder = CreateFileW(root, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting,
+                BackupSemantics | Identification, IntPtr.Zero)) {
+            if (folder.IsInvalid) return NoneOrThrow(Marshal.GetLastWin32Error());
+            expected = FinalPath(folder).TrimEnd('\\') + "\\" + below;
+        }
+        SafeFileHandle file = CreateFileW(Path.Combine(root, below), Read, ShareReadWrite, IntPtr.Zero, OpenExisting,
+            OpenReparsePoint | Identification, IntPtr.Zero);
+        if (file.IsInvalid) return NoneOrThrow(Marshal.GetLastWin32Error());
+        try {
+            Info info;
+            if (GetFileType(file) != Disk) throw new IOException("not a file: " + expected);
+            if (!GetFileInformationByHandle(file, out info)) throw new Win32Exception();
+            if ((info.Attributes & (IsDirectory | IsReparsePoint)) != 0 || info.Links != 1
+                    || !string.Equals(FinalPath(file), expected, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("a link, not followed: " + expected);
+            return new FileStream(file, FileAccess.Read);
+        } catch {
+            file.Dispose();
+            throw;
+        }
+    }
+
+    public static DateTime LastWrite(FileStream file) {
+        Info info;
+        if (!GetFileInformationByHandle(file.SafeFileHandle, out info)) throw new Win32Exception();
+        return DateTime.FromFileTimeUtc(((long) info.Written.dwHighDateTime << 32) | (uint) info.Written.dwLowDateTime);
+    }
+
+    static FileStream NoneOrThrow(int error) {
+        if (error == 2 || error == 3) return null; // no such file, no such folder
+        throw new Win32Exception(error);
+    }
+}
+'@
+
+# One user's 0.1.0 files, open, and when they were last used: the log's last line, or the settings' last change. Nothing
+# when the user has no settings. $Below is the way from $Root to the files, empty or ending in a backslash.
+function Open-Adopted([string]$Root, [string]$Below) {
+    $settings = $null
+    $log = $null
+    try {
+        $settings = [PlainFile]::Open($Root, $Below + 'settings.properties')
+        if (-not $settings) { return }
+        $log = [PlainFile]::Open($Root, $Below + 'openings.csv')
+        $lastUse = [PlainFile]::LastWrite($settings)
+        if ($log) { $lastUse = @($lastUse, [PlainFile]::LastWrite($log)) | Sort-Object | Select-Object -Last 1 }
+        [pscustomobject]@{ Settings = $settings; Log = $log; LastUse = $lastUse }
+    } catch {
+        if ($settings) { $settings.Dispose() }
+        if ($log) { $log.Dispose() }
+        throw
+    }
 }
 
-# When 0.1.0 was last used from this folder: its log's last line, or its settings' last change.
-function Get-LastUse([string]$From) {
-    @('openings.csv', 'settings.properties') | ForEach-Object { Join-Path $From $_ } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-        ForEach-Object { (Get-Item -LiteralPath $_ -Force).LastWriteTimeUtc } | Sort-Object | Select-Object -Last 1
-}
-
-# The folder whose 0.1.0 files this computer takes: the installing user's, or else the last used of the other users'.
+# The 0.1.0 files this computer may take: the installing user's alone, or else every other user's who has some.
 function Find-Adopted {
-    if ($AdoptFrom -and (Test-Path -LiteralPath (Join-Path $AdoptFrom 'settings.properties') -PathType Leaf)) {
-        return $AdoptFrom
+    if ($AdoptFrom) {
+        $own = Open-Adopted $AdoptFrom ''
+        if ($own) { return $own }
     }
-    if (-not $AdoptFromProfiles -or -not (Test-Path -LiteralPath $AdoptFromProfiles)) { return '' }
-    $found = foreach ($key in Get-ChildItem -LiteralPath $AdoptFromProfiles) {
+    if (-not $AdoptFromProfiles -or -not (Test-Path -LiteralPath $AdoptFromProfiles)) { return }
+    foreach ($key in Get-ChildItem -LiteralPath $AdoptFromProfiles) {
         # People's accounts - this computer's, a domain's or Entra ID's - and not the services'.
         if ($key.PSChildName -notmatch '^S-1-(5-21|12-1)-[\d-]+$') { continue }
         $userHome = [string]$key.GetValue('ProfileImagePath')
         if (-not $userHome) { continue }
-        $from = Join-Path $userHome 'AppData\Roaming\CashDrawer'
-        $links = @('settings.properties', 'openings.csv') | Where-Object { Test-Link (Join-Path $from $_) $userHome }
-        if ($links) { continue }
-        if (-not (Test-Path -LiteralPath (Join-Path $from 'settings.properties') -PathType Leaf)) { continue }
-        [pscustomobject]@{ Folder = $from; LastUse = Get-LastUse $from }
+        try {
+            Open-Adopted $userHome 'AppData\Roaming\CashDrawer\'
+        } catch {
+            Write-Warning "The 0.1.0 settings in $userHome were passed over: $_"
+        }
     }
-    $last = $found | Sort-Object LastUse | Select-Object -Last 1
-    if ($last) { return $last.Folder }
-    return ''
+}
+
+function Copy-Adopted([IO.FileStream]$Source, [string]$Target) {
+    if (-not $Source -or -not (Test-Empty $Target)) { return }
+    $written = [IO.File]::Open($Target, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $Source.CopyTo($written) } finally { $written.Dispose() }
 }
 
 # A 0.1.0 user's settings and log, where this computer has none of its own yet. The log first: settings that arrived
 # without it would make the next install skip it. A copy that fails must not leave the folder open: it is said, and the
 # permissions are set all the same.
+$candidates = @()
 try {
-    if (Test-Empty (Join-Path $Folder 'settings.properties')) {
-        $adopted = Find-Adopted
-        foreach ($name in @('openings.csv', 'settings.properties')) {
-            if (-not $adopted) { break }
-            $source = Join-Path $adopted $name
-            $target = Join-Path $Folder $name
-            if ((Test-Path -LiteralPath $source -PathType Leaf) -and (Test-Empty $target)) {
-                Copy-Item -LiteralPath $source -Destination $target -Force
-            }
+    if (($AdoptFrom -or $AdoptFromProfiles) -and (Test-Empty (Join-Path $Folder 'settings.properties'))) {
+        Add-Type -TypeDefinition $plainFile
+        $candidates = @(Find-Adopted)
+        $adopted = $candidates | Sort-Object LastUse | Select-Object -Last 1
+        if ($adopted) {
+            Copy-Adopted $adopted.Log (Join-Path $Folder 'openings.csv')
+            Copy-Adopted $adopted.Settings (Join-Path $Folder 'settings.properties')
         }
     }
 } catch {
     Write-Warning "The 0.1.0 settings were not copied: $_"
+} finally {
+    foreach ($candidate in $candidates) {
+        $candidate.Settings.Dispose()
+        if ($candidate.Log) { $candidate.Log.Dispose() }
+    }
 }
 
 foreach ($name in $files.Keys) {
