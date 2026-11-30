@@ -64,7 +64,7 @@ public final class AppPaths {
      *
      * <p>In an installed copy the cashier may not write the computer's settings, so this succeeds only where nobody
      * protected the folder - a developer's run. The installer does the same copy, as an administrator, with
-     * {@code protect-data.ps1 -AdoptFrom}.
+     * {@code protect-data.ps1}: the installing user's files, or else those of the user who used 0.1.0 last.
      */
     public static void adoptUserFiles() {
         String named = System.getProperty(DIRECTORY_PROPERTY);
