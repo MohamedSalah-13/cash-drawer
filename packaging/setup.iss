@@ -41,6 +41,8 @@ ar.AutoStart=تشغيل البرنامج تلقائيا مع بدء ويندوز
 en.AutoStart=Start the program when Windows starts
 ar.RunNow=تشغيل درج الكاشير الآن
 en.RunNow=Start Cash Drawer now
+ar.NotProtected=تم تثبيت البرنامج، لكن لم تكتمل حماية مجلد بياناته، وقد يستطيع الكاشير تغيير الإعدادات والسجل:%n%n%1%n%nأغلق كل برنامج يفتح ملفًا من هذا المجلد، أو أعد تشغيل الجهاز، ثم شغّل ملف التثبيت مرة أخرى.
+en.NotProtected=The program is installed, but protecting its data folder failed, and a cashier may be able to change the settings and the log:%n%n%1%n%nClose every program that has a file of this folder open, or restart the computer, then run Setup again.
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutoStart}"
@@ -49,10 +51,6 @@ Name: "autostart"; Description: "{cm:AutoStart}"
 ; Replaced whole: an upgrade must not leave the older jar or runtime beside the new.
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
-
-[Dirs]
-; Its permissions are protect-data.ps1's, set in [Run]: the cashier reads the settings and adds to the log, no more.
-Name: "{commonappdata}\CashDrawer"; Flags: uninsneveruninstall
 
 [Files]
 Source: "{#ImageDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -63,9 +61,6 @@ Name: "{group}\{cm:ProgramName}"; Filename: "{app}\CashDrawer.exe"
 Name: "{commonstartup}\{cm:ProgramName}"; Filename: "{app}\CashDrawer.exe"; Tasks: autostart
 
 [Run]
-; On every install and upgrade, as the administrator installing: the data folder's files and who may write them.
-; {userappdata} is that administrator's, who need not be the cashier: the list of the computer's users goes with it.
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\protect-data.ps1"" -Folder ""{commonappdata}\CashDrawer"" -AdoptFrom ""{userappdata}\CashDrawer"" -AdoptFromProfiles ""HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"""; Flags: runhidden waituntilterminated
 Filename: "{app}\CashDrawer.exe"; Description: "{cm:RunNow}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [UninstallRun]
@@ -79,4 +74,25 @@ var
 begin
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CashDrawer.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
+end;
+
+// On every install and upgrade, as the administrator installing: the data folder, its files and who may write them.
+// The folder has no entry in Dirs: made there, it would have the permissions of ProgramData until this runs, and those
+// let every user put files into it or make it a link. The userappdata is the administrator's, who need not be the
+// cashier: the list of the computer's users goes with it.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Data, Parameters: String;
+  Code: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    exit;
+  Data := ExpandConstant('{commonappdata}\CashDrawer');
+  Parameters := '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\protect-data.ps1') + '"' +
+    ' -Folder "' + Data + '"' +
+    ' -AdoptFrom "' + ExpandConstant('{userappdata}\CashDrawer') + '"' +
+    ' -AdoptFromProfiles "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList"';
+  if not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Parameters, '', SW_HIDE,
+      ewWaitUntilTerminated, Code) or (Code <> 0) then
+    SuppressibleMsgBox(FmtMessage(CustomMessage('NotProtected'), [Data]), mbError, MB_OK, IDOK);
 end;

@@ -193,6 +193,11 @@ user of the till shares one drawer, one set of settings and one log. Neither an 
 Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; the installer of 0.2.0 copies the installing user's
 files over. After 0.2.0, where that user has none, it copies those of the user who used the program last.
 
+Windows lets any user make a folder in `%ProgramData%`. A folder that a user other than an administrator made there
+first, or one that others may write to, is not used by the installer: it is renamed `CashDrawer.old-...`, nothing in
+it lost, and its settings and log are copied to the new one. If a program has a file in it open, Setup says that the
+folder could not be protected: close that program and run Setup again.
+
 ### The secret number
 
 In the settings: "الرقم السري للفتح اليدوي". Once set, it is asked before an opening from the menu, the icon or the

@@ -1,0 +1,525 @@
+package com.hamza.cashdrawer.app;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Instant;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * What the installer's script makes of a data folder somebody arranged before it ran: Windows lets every user make a
+ * folder in {@code %ProgramData%}. Most of it does not depend on who may write, so it also runs in an elevated process,
+ * as CI's is; a folder that belongs to another user can be made only there.
+ */
+@EnabledOnOs(OS.WINDOWS)
+class PlantedDataFolderTest {
+
+    private static final Path SCRIPT = Path.of("..", "packaging", "protect-data.ps1");
+    private static final List<String> FILES = List.of("settings.properties", "openings.csv", "openings.pending.csv",
+            "openings.lock", "tray.lock");
+    private static final String EVERYONE = "*S-1-1-0";
+    private static final String SYSTEM = "*S-1-5-18";
+    private static final String ADMINS = "*S-1-5-32-544";
+    private static final String USERS = "*S-1-5-32-545";
+
+    @TempDir
+    Path root;
+    private Path programData;
+    private Path folder;
+
+    @BeforeEach
+    void paths() throws Exception {
+        programData = Files.createDirectory(root.resolve("ProgramData"));
+        folder = programData.resolve("CashDrawer");
+    }
+
+    @AfterEach
+    void unprotect() throws Exception {
+        // Links before anything goes through the folders: icacls /T would follow them. The folder one is in must first
+        // let it be deleted.
+        if (Files.isDirectory(folder) && !isLink(folder)) {
+            run("icacls", folder.toString(), "/reset");
+        }
+        try (Stream<Path> walk = Files.walk(root)) {
+            for (Path link : walk.filter(PlantedDataFolderTest::isLink).toList()) {
+                Files.delete(link);
+            }
+        }
+        if (elevated()) {
+            run("icacls", root.toString(), "/setowner", ADMINS, "/T", "/C", "/Q");
+        }
+        run("icacls", root.toString(), "/reset", "/T", "/C", "/Q");
+    }
+
+    @Test
+    void aJunctionInThePlaceOfTheFolderIsNotFollowed() throws Exception {
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        Path victim = Files.writeString(elsewhere.resolve("openings.csv"), "somebody else's\n");
+        List<AclEntry> folderBefore = permissions(elsewhere);
+        List<AclEntry> fileBefore = permissions(victim);
+        junction(folder, elsewhere);
+
+        install();
+        assertFolderIsClosed();
+        assertEquals(List.of("openings.csv"), names(elsewhere), "nothing was made where the link leads");
+        assertEquals("somebody else's\n", Files.readString(victim));
+        assertEquals(fileBefore, permissions(victim));
+        assertEquals(folderBefore, permissions(elsewhere));
+        assertEquals("", read("openings.csv"), "and nothing was copied from there");
+    }
+
+    /** What 0.2.0 made of a junction: icacls closed the link itself, and the files it led to. */
+    @Test
+    void aJunction020ClosedIsNotKept() throws Exception {
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        junction(folder, elsewhere);
+        if (elevated()) {
+            run("icacls", folder.toString(), "/setowner", ADMINS, "/L");
+        }
+        run("icacls", folder.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
+                USERS + ":(OI)(CI)RX", "/L");
+
+        install();
+        assertFolderIsClosed();
+        assertEquals(List.of(), names(elsewhere));
+    }
+
+    @Test
+    void whatIsNotAFolderIsPutAside() throws Exception {
+        Files.writeString(folder, "a file\n");
+        install();
+        assertFolderIsClosed();
+        assertEquals("a file\n", Files.readString(putAside(programData, "CashDrawer")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"settings.properties", "openings.csv", "openings.pending.csv", "openings.lock", "tray.lock"})
+    void aFileThatIsASecondNameOfAnotherIsLeftAlone(String name) throws Exception {
+        Files.createDirectory(folder);
+        Path victim = secret();
+        List<AclEntry> before = permissions(victim);
+        Files.createLink(folder.resolve(name), victim);
+
+        install();
+        assertFolderIsClosed();
+        assertEquals("", read(name), "a file users may not read was not copied to where they may");
+        assertEquals("SECRET\n", Files.readString(victim));
+        assertEquals(before, permissions(victim));
+    }
+
+    @Test
+    void theSettingsOf010AreNotWrittenThroughASecondName() throws Exception {
+        Path user = Files.createDirectory(root.resolve("user-0.1.0"));
+        Files.writeString(user.resolve("settings.properties"), "printer=XP-80C\n");
+        Path victim = Files.createFile(root.resolve("victim.conf"));
+        Files.createDirectory(folder);
+        Files.createLink(folder.resolve("settings.properties"), victim);
+
+        install("-AdoptFrom", user.toString());
+        assertEquals("printer=XP-80C\n", read("settings.properties"));
+        assertEquals("", Files.readString(victim));
+    }
+
+    @Test
+    void anEntryThePreCreatorGaveDoesNotSurvive() throws Exception {
+        Files.createDirectory(folder);
+        run("icacls", folder.toString(), "/grant", EVERYONE + ":(OI)(CI)F");
+        install();
+        assertFolderIsClosed();
+    }
+
+    @Test
+    void theSettingsAndTheLogOfAFolderPutAsideAreCopied() throws Exception {
+        Files.createDirectory(folder);
+        for (String name : List.of("settings.properties", "openings.csv", "openings.pending.csv")) {
+            Files.writeString(folder.resolve(name), "own " + name + "\n");
+        }
+        Files.writeString(folder.resolve("accounts.xlsx"), "a person's\n");
+
+        install();
+        assertFolderIsClosed();
+        for (String name : List.of("settings.properties", "openings.csv", "openings.pending.csv")) {
+            assertEquals("own " + name + "\n", read(name));
+        }
+        Path aside = putAside(programData, "CashDrawer");
+        assertEquals("a person's\n", Files.readString(aside.resolve("accounts.xlsx")), "nothing is lost");
+        assertEquals("own settings.properties\n", Files.readString(aside.resolve("settings.properties")));
+    }
+
+    @Test
+    void aLinkedFolderInAFolderPutAsideIsNotFollowed() throws Exception {
+        Files.createDirectory(folder);
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        junction(folder.resolve("settings.properties"), elsewhere);
+        install();
+        assertFolderIsClosed();
+        assertEquals("", read("settings.properties"));
+        assertEquals(List.of(), names(elsewhere));
+    }
+
+    @Test
+    void anUpgradeFrom020KeepsTheFolderTheSettingsAndTheLog() throws Exception {
+        made020();
+        Files.writeString(folder.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        Files.writeString(folder.resolve("openings.pending.csv"), "waiting\n");
+        Files.writeString(folder.resolve("accounts.xlsx"), "an administrator's\n");
+        Path user = Files.createDirectory(root.resolve("user-0.1.0"));
+        Files.writeString(user.resolve("settings.properties"), "printer=OLD\n");
+        closed020();
+
+        install("-AdoptFrom", user.toString());
+        assertFolderIsClosed();
+        assertEquals("printer=XP-80C\n", read("settings.properties"));
+        assertEquals("log\n", read("openings.csv"));
+        assertEquals("waiting\n", read("openings.pending.csv"));
+        assertEquals("an administrator's\n", read("accounts.xlsx"));
+        assertEquals(List.of("CashDrawer"), names(programData), "the same folder: none was put aside");
+        assertEquals(FILES.size() + 1, names(folder).size(), "the same files: none was put aside");
+    }
+
+    @Test
+    void theEmptySettingsOf020AreFilledFromAUserOf010() throws Exception {
+        made020();
+        Files.writeString(folder.resolve("openings.csv"), "log of 0.2.0\n");
+        closed020();
+        Path user = Files.createDirectory(root.resolve("user-0.1.0"));
+        Files.writeString(user.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(user.resolve("openings.csv"), "log of 0.1.0\n");
+
+        install("-AdoptFrom", user.toString());
+        assertFolderIsClosed();
+        assertEquals("printer=XP-80C\n", read("settings.properties"));
+        assertEquals("log of 0.2.0\n", read("openings.csv"), "the newer log is kept");
+        assertEquals(FILES.size(), names(folder).size());
+    }
+
+    @Test
+    void aLogTheCashierGaveASecondNameIsStillTheLog() throws Exception {
+        made020();
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        closed020();
+        Files.createLink(root.resolve("mine.csv"), folder.resolve("openings.csv"));
+
+        install();
+        assertFolderIsClosed();
+        assertEquals("log\n", read("openings.csv"));
+    }
+
+    @Test
+    void linksPlantedBefore020ClosedTheFolderGo() throws Exception {
+        made020();
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        Files.delete(folder.resolve("openings.csv"));
+        junction(folder.resolve("openings.csv"), elsewhere);
+        closed020();
+        Path victim = secret();
+        List<AclEntry> before = permissions(victim);
+        run("icacls", folder.toString(), "/grant", "*" + me() + ":F");
+        Files.delete(folder.resolve("tray.lock"));
+        Files.createLink(folder.resolve("tray.lock"), victim);
+        Files.createLink(folder.resolve("settings.properties.new"), victim);
+        run("icacls", folder.toString(), "/remove:g", "*" + me());
+
+        install();
+        assertFolderIsClosed();
+        assertEquals(List.of(), names(elsewhere));
+        assertEquals(before, permissions(victim));
+        assertEquals("SECRET\n", Files.readString(victim));
+        assertFalse(Files.exists(folder.resolve("settings.properties.new")),
+                "an administrator's Save writes to this name first");
+        assertEquals(List.of("CashDrawer"), names(programData), "the folder itself is kept");
+    }
+
+    /**
+     * Another folder is put in the place of the one renamed, before the script has made its own: the script under test
+     * says when it is there, and waits.
+     */
+    @Test
+    void aJunctionMadeMeanwhileIsNotFollowed() throws Exception {
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        Files.createDirectory(folder);
+        Files.writeString(folder.resolve("settings.properties"), "printer=XP-80C\n");
+
+        Path renamed = root.resolve("renamed");
+        Path goOn = root.resolve("go-on");
+        Process install = waitingAt("                MakeFolder();", renamed, goOn);
+        try {
+            await(install, renamed);
+            junction(folder, elsewhere);
+            Files.createFile(goOn);
+            assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
+            assertEquals(0, install.exitValue(), output());
+        } finally {
+            install.destroyForcibly().waitFor();
+        }
+        assertFolderIsClosed();
+        assertEquals(List.of(), names(elsewhere));
+        assertEquals("printer=XP-80C\n", read("settings.properties"));
+    }
+
+    /** The same for the settings to copy: between the rename and the copy their folder is still its owner's. */
+    @Test
+    void aFolderPutAsideThatBecomesAJunctionIsNotFollowed() throws Exception {
+        Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
+        Files.writeString(elsewhere.resolve("settings.properties"), "SECRET\n");
+        Files.createDirectory(folder);
+        Files.writeString(folder.resolve("settings.properties"), "printer=XP-80C\n");
+
+        Path renamed = root.resolve("renamed");
+        Path goOn = root.resolve("go-on");
+        Process install = waitingAt("                MakeFolder();", renamed, goOn);
+        try {
+            await(install, renamed);
+            Path aside = putAside(programData, "CashDrawer");
+            Files.move(aside, root.resolve("moved"));
+            junction(aside, elsewhere);
+            Files.createFile(goOn);
+            assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
+            assertEquals(0, install.exitValue(), output());
+        } finally {
+            install.destroyForcibly().waitFor();
+        }
+        assertFolderIsClosed();
+        assertEquals("", read("settings.properties"));
+    }
+
+    @Test
+    void aFolderThatCannotBeRenamedIsAnErrorSetupShows() throws Exception {
+        Files.createDirectory(folder);
+        Path held = folder.resolve("held.txt");
+        Path ready = root.resolve("ready");
+        Process holder = new ProcessBuilder("powershell.exe", "-NoProfile", "-Command",
+                "$f = [IO.File]::Open('" + held + "', 'Create', 'Write', 'None'); New-Item '" + ready
+                        + "' | Out-Null; Start-Sleep 60").redirectErrorStream(true)
+                .redirectOutput(root.resolve("holder.txt").toFile()).start();
+        try {
+            await(holder, ready);
+            Process install = new ProcessBuilder(command(SCRIPT)).redirectErrorStream(true)
+                    .redirectOutput(root.resolve("output.txt").toFile()).start();
+            assertTrue(install.waitFor(60, TimeUnit.SECONDS), "the script ended");
+            assertNotEquals(0, install.exitValue(), "never quietly left as it was");
+            assertEquals(List.of("held.txt"), names(folder));
+        } finally {
+            holder.destroyForcibly().waitFor();
+        }
+    }
+
+    @Test
+    void whatTheScriptMakesBelongsToTheAdministrators() throws Exception {
+        assumeTrue(elevated(), "only an elevated process may name the administrators as an owner");
+        install();
+        assertOwnedByAdministrators();
+    }
+
+    @Test
+    void aFolderOfAnotherUserIsPutAsideThoughClosed() throws Exception {
+        assumeTrue(elevated(), "only an elevated process may give a folder to another user");
+        made020();
+        Files.writeString(folder.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        closed020();
+        run("icacls", folder.toString(), "/setowner", USERS);
+
+        install();
+        assertFolderIsClosed();
+        assertOwnedByAdministrators();
+        assertEquals("printer=XP-80C\n", read("settings.properties"), "0.2.0's settings go on in the new folder");
+        assertEquals("log\n", read("openings.csv"));
+        putAside(programData, "CashDrawer");
+    }
+
+    @Test
+    void aFileOfAnotherUserIsPutAsideInAFolderThatIsKept() throws Exception {
+        assumeTrue(elevated(), "only an elevated process may give a file to another user");
+        made020();
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        closed020();
+        run("icacls", folder.resolve("openings.csv").toString(), "/setowner", USERS);
+
+        install();
+        assertFolderIsClosed();
+        assertOwnedByAdministrators();
+        assertEquals("log\n", read("openings.csv"));
+        assertEquals("log\n", Files.readString(putAside(folder, "openings.csv")));
+        assertEquals(List.of("CashDrawer"), names(programData), "the folder is kept");
+    }
+
+    /** A folder as 0.2.0 left it, before {@link #closed020()}; whoever runs the test made it, as the installer did. */
+    private void made020() throws IOException {
+        Files.createDirectory(folder);
+        for (String name : FILES) {
+            Files.createFile(folder.resolve(name));
+        }
+    }
+
+    /** The commands 0.2.0's script closed the folder with. */
+    private void closed020() throws Exception {
+        if (elevated()) {
+            run("icacls", folder.toString(), "/setowner", ADMINS, "/L");
+        }
+        run("icacls", folder.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
+                USERS + ":(OI)(CI)RX");
+        for (String name : FILES) {
+            Path file = folder.resolve(name);
+            if (elevated()) {
+                run("icacls", file.toString(), "/setowner", ADMINS, "/L");
+            }
+            if (name.equals("settings.properties")) {
+                run("icacls", file.toString(), "/reset");
+                continue;
+            }
+            run("icacls", file.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":F", ADMINS + ":F",
+                    USERS + ":" + (name.equals("openings.csv") ? "(RD,REA,RA,RC,S,AD,WA,WEA)" : "M"));
+        }
+    }
+
+    /** A file only this user may read. */
+    private Path secret() throws Exception {
+        Path file = Files.writeString(root.resolve("secret.txt"), "SECRET\n");
+        run("icacls", file.toString(), "/inheritance:r", "/grant:r", "*" + me() + ":F");
+        return file;
+    }
+
+    /** The folder and every file of the program's are plain, and give what the script promises and nothing more. */
+    private void assertFolderIsClosed() throws Exception {
+        assertFalse(isLink(folder), "a folder, not a link");
+        assertEquals("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", sddl(folder));
+        for (String name : FILES) {
+            Path file = folder.resolve(name);
+            assertTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && !isLink(file), name);
+            String users = switch (name) {
+                case "settings.properties" -> "0x1200a9";
+                case "openings.csv" -> "0x12019d";
+                default -> "0x1301bf";
+            };
+            assertEquals("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;" + users + ";;;BU)", sddl(file), name);
+        }
+    }
+
+    private void assertOwnedByAdministrators() throws Exception {
+        assertTrue(powershell("(Get-Acl -LiteralPath '" + folder + "').Sddl").startsWith("O:BA"), "the folder");
+        for (String name : FILES) {
+            assertTrue(powershell("(Get-Acl -LiteralPath '" + folder.resolve(name) + "').Sddl").startsWith("O:BA"), name);
+        }
+    }
+
+    private static String sddl(Path file) throws Exception {
+        return powershell("(Get-Acl -LiteralPath '" + file + "').GetSecurityDescriptorSddlForm('Access')");
+    }
+
+    private static String powershell(String command) throws Exception {
+        return run("powershell.exe", "-NoProfile", "-Command", command).strip();
+    }
+
+    private static List<AclEntry> permissions(Path file) throws IOException {
+        return Files.getFileAttributeView(file, AclFileAttributeView.class).getAcl();
+    }
+
+    /** A junction is neither a symbolic link nor a plain folder to Java: it is "other". */
+    private static boolean isLink(Path path) {
+        try {
+            BasicFileAttributes now = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            return now.isOther() || now.isSymbolicLink();
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static Path putAside(Path in, String name) throws IOException {
+        try (Stream<Path> inside = Files.list(in)) {
+            List<Path> found = inside.filter(p -> p.getFileName().toString().startsWith(name + ".old-")).toList();
+            assertEquals(1, found.size(), "one was put aside");
+            return found.getFirst();
+        }
+    }
+
+    private static List<String> names(Path in) throws IOException {
+        try (Stream<Path> inside = Files.list(in)) {
+            return inside.map(p -> p.getFileName().toString()).sorted().toList();
+        }
+    }
+
+    private String read(String name) throws IOException {
+        return Files.readString(folder.resolve(name));
+    }
+
+    private static void junction(Path link, Path target) throws Exception {
+        run("cmd", "/c", "mklink", "/J", link.toString(), target.toString());
+    }
+
+    private static String me() throws Exception {
+        String line = run("whoami", "/user", "/fo", "csv", "/nh");
+        return line.substring(line.indexOf("S-1-")).replace("\"", "").strip();
+    }
+
+    private void install(String... more) throws Exception {
+        run(Stream.concat(Stream.of(command(SCRIPT)), Stream.of(more)).toArray(String[]::new));
+    }
+
+    private String[] command(Path script) {
+        return new String[]{"powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                script.toAbsolutePath().toString(), "-Folder", folder.toString()};
+    }
+
+    /** Starts a copy of the script that, at this line of its C#, makes one file and waits for the other. */
+    private Process waitingAt(String line, Path there, Path goOn) throws IOException {
+        String script = Files.readString(SCRIPT);
+        assertEquals(2, script.split(Pattern.quote(line), -1).length, "one place to wait at");
+        Path waiting = Files.writeString(root.resolve("waiting.ps1"), script.replace(line,
+                "if (!File.Exists(@\"" + there + "\")) File.WriteAllText(@\"" + there + "\", \"\");\r\n"
+                        + "while (!File.Exists(@\"" + goOn + "\")) Thread.Sleep(20);\r\n" + line));
+        return new ProcessBuilder(command(waiting)).redirectErrorStream(true)
+                .redirectOutput(root.resolve("output.txt").toFile()).start();
+    }
+
+    private static void await(Process process, Path file) throws Exception {
+        Instant until = Instant.now().plusSeconds(60);
+        while (!Files.exists(file)) {
+            assertTrue(process.isAlive() && Instant.now().isBefore(until), "the process came as far as " + file);
+            Thread.sleep(20);
+        }
+    }
+
+    private String output() throws IOException {
+        return Files.readString(root.resolve("output.txt"), StandardCharsets.ISO_8859_1);
+    }
+
+    private static boolean elevated() throws Exception {
+        // S-1-16-12288 is the high integrity level: a process an administrator elevated.
+        return run("whoami", "/groups").contains("S-1-16-12288");
+    }
+
+    private static String run(String... command) throws IOException, InterruptedException {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        int code = process.waitFor();
+        if (code != 0) {
+            throw new IOException(String.join(" ", command) + " ended with " + code + ": " + output);
+        }
+        return output;
+    }
+}
