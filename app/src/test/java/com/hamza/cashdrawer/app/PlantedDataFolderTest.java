@@ -46,7 +46,9 @@ class PlantedDataFolderTest {
     private static final String SYSTEM = "*S-1-5-18";
     private static final String ADMINS = "*S-1-5-32-544";
     private static final String USERS = "*S-1-5-32-545";
-    private static final String CREATOR_OWNER = "*S-1-3-0";
+    /** The permissions of Windows' own %ProgramData%: any user may make a folder in it. */
+    private static final String PROGRAM_DATA = "D:PAI(A;OICIIO;GA;;;CO)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+            + "(A;OICI;0x1200a9;;;BU)(A;CI;DCLCRPCR;;;BU)";
 
     @TempDir
     Path root;
@@ -197,33 +199,30 @@ class PlantedDataFolderTest {
         }
     }
 
-    /** Temporary: where CI's explicit entry for the installing account comes from. */
+    /**
+     * A folder of 0.2.0's in which an account kept an entry of its own: 0.2.0's commands take away what was inherited,
+     * and replace the entries of three groups, but nobody else's. It is not closed, so it is replaced; what the program
+     * keeps goes with it, and the rest stays where it was.
+     */
     @Test
-    void diagnosis() throws Exception {
-        likeProgramData(programData);
-        System.out.println("DIAG temp " + both(root.getParent()) + "\nDIAG root " + both(root));
-        for (Path in : List.of(root, programData)) {
-            String where = in == root ? "temp" : "ProgramData-like";
-            Path java = Files.createDirectory(in.resolve("by-java"));
-            Path cmd = in.resolve("by-cmd");
-            run("cmd", "/c", "mkdir", cmd.toString());
-            Path powershell = in.resolve("by-powershell");
-            run("powershell.exe", "-NoProfile", "-Command", "New-Item -ItemType Directory '" + powershell + "'");
-            for (Path made : List.of(java, cmd, powershell)) {
-                System.out.println("DIAG " + where + " " + made.getFileName() + " made   " + both(made));
-                if (elevated()) {
-                    run("icacls", made.toString(), "/setowner", ADMINS, "/L");
-                    System.out.println("DIAG " + where + " " + made.getFileName() + " owned  " + both(made));
-                }
-                run("icacls", made.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F",
-                        ADMINS + ":(OI)(CI)F", USERS + ":(OI)(CI)RX");
-                System.out.println("DIAG " + where + " " + made.getFileName() + " closed " + both(made));
-            }
-        }
-    }
+    void aFolderOf020InWhichAnAccountKeptAnEntryIsReplacedWithWhatTheProgramKeeps() throws Exception {
+        made020();
+        Files.writeString(folder.resolve("settings.properties"), "printer=XP-80C\n");
+        Files.writeString(folder.resolve("openings.csv"), "log\n");
+        Files.writeString(folder.resolve("openings.pending.csv"), "waiting\n");
+        Files.writeString(folder.resolve("accounts.xlsx"), "an administrator's\n");
+        closed020();
+        run("icacls", folder.toString(), "/grant", "*" + me() + ":(OI)(CI)F");
 
-    private static String both(Path file) throws Exception {
-        return security(file, "Owner") + " " + sddl(file);
+        String said = install();
+        assertFolderIsClosed();
+        assertEquals("printer=XP-80C\n", read("settings.properties"));
+        assertEquals("log\n", read("openings.csv"));
+        assertEquals("waiting\n", read("openings.pending.csv"));
+        assertEquals(FILES.size(), names(folder).size());
+        assertEquals("an administrator's\n",
+                Files.readString(putAside(programData, "CashDrawer").resolve("accounts.xlsx")));
+        assertTrue(said.contains("others may write to it"), said);
     }
 
     @Test
@@ -423,11 +422,13 @@ class PlantedDataFolderTest {
     }
 
     private static void likeProgramData(Path parent) throws Exception {
-        run("icacls", parent.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
-                CREATOR_OWNER + ":(OI)(CI)(IO)F", USERS + ":(OI)(CI)RX", "*" + me() + ":F");
-        run("icacls", parent.toString(), "/grant", USERS + ":(CI)(WD,AD,WEA,WA)");
+        run("powershell.exe", "-NoProfile", "-Command", "$s = [Security.AccessControl.DirectorySecurity]::new(); "
+                + "$s.SetSecurityDescriptorSddlForm('" + PROGRAM_DATA + "(A;;FA;;;" + me() + ")', 'Access'); "
+                + "[IO.Directory]::SetAccessControl('" + parent + "', $s)");
+        assertTrue(sddl(parent).startsWith("D:PAI("), "as Windows' own: " + sddl(parent));
     }
 
+    /** What 0.2.0's Setup ran next. */
     private void closed020() throws Exception {
         run(command(SCRIPT_020));
     }
