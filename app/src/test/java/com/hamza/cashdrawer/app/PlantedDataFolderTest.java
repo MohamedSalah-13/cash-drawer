@@ -421,18 +421,24 @@ class PlantedDataFolderTest {
     }
 
     private void assertOwnedByAdministrators() throws Exception {
-        assertTrue(powershell("(Get-Acl -LiteralPath '" + folder + "').Sddl").startsWith("O:BA"), "the folder");
+        assertEquals("O:BA", security(folder, "Owner"), "the folder");
         for (String name : FILES) {
-            assertTrue(powershell("(Get-Acl -LiteralPath '" + folder.resolve(name) + "').Sddl").startsWith("O:BA"), name);
+            assertEquals("O:BA", security(folder.resolve(name), "Owner"), name);
         }
     }
 
     private static String sddl(Path file) throws Exception {
-        return powershell("(Get-Acl -LiteralPath '" + file + "').GetSecurityDescriptorSddlForm('Access')");
+        return security(file, "Access");
     }
 
-    private static String powershell(String command) throws Exception {
-        return run("powershell.exe", "-NoProfile", "-Command", command).strip();
+    /**
+     * Asked of .NET, not of Get-Acl: started from PowerShell 7, as CI's steps are, Windows PowerShell looks for that
+     * command's module among PowerShell 7's and cannot load it.
+     */
+    private static String security(Path file, String part) throws Exception {
+        String type = Files.isDirectory(file) ? "Directory" : "File";
+        return run("powershell.exe", "-NoProfile", "-Command", "[IO." + type + "]::GetAccessControl('" + file + "', '"
+                + part + "').GetSecurityDescriptorSddlForm('" + part + "')").strip();
     }
 
     private static List<AclEntry> permissions(Path file) throws IOException {
