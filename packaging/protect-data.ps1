@@ -202,6 +202,10 @@ static class Whose {
         return true;
     }
 
+    internal static string Say(SafeFileHandle file) {
+        return Of(file).GetSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+    }
+
     internal static bool UsersRead(SafeFileHandle file) {
         RawAcl acl = Of(file).DiscretionaryAcl;
         if (acl == null) return false;
@@ -257,6 +261,9 @@ public sealed class DataFolder : IDisposable {
     // Where what stood here before was put; null when it was kept, or there was none, or it was a link.
     public string Aside { get; private set; }
 
+    // Why what stood here was not kept, for whoever runs the script by hand.
+    public string Reason { get; private set; }
+
     public DataFolder(string folder) {
         string above = Path.GetDirectoryName(folder);
         Directory.CreateDirectory(above);
@@ -270,7 +277,8 @@ public sealed class DataFolder : IDisposable {
             handle = PlainFile.CreateFileW(path, ReadControl | WriteDac | ListFolder, PlainFile.ShareReadWrite, IntPtr.Zero,
                 PlainFile.OpenExisting, NotFollowed, IntPtr.Zero);
             int error = Marshal.GetLastWin32Error();
-            if (!handle.IsInvalid && Ours(handle)) {
+            string reason = handle.IsInvalid ? new Win32Exception(error).Message : NotOurs(handle);
+            if (reason == null) {
                 // Not elevated, as a test, the process may do nothing in a closed folder while it works on it.
                 Whose.SetPermissions(handle, AdminsOnly + UsersRead + "(A;;FA;;;" + Whose.Keeper.Value + ")");
                 return;
@@ -282,16 +290,23 @@ public sealed class DataFolder : IDisposable {
             } else {
                 string aside = Rename(path);
                 if (Aside == null) Aside = aside;
+                if (Reason == null) Reason = reason;
             }
         }
         throw new IOException("Somebody keeps putting another folder in the place of " + path);
     }
 
-    bool Ours(SafeFileHandle folder) {
+    // Why this folder is not the administrators' and closed, as the script makes it; null when it is.
+    string NotOurs(SafeFileHandle folder) {
         PlainFile.Info info;
         if (!PlainFile.GetFileInformationByHandle(folder, out info)) throw new Win32Exception();
-        return (info.Attributes & PlainFile.IsDirectory) != 0 && (info.Attributes & PlainFile.IsReparsePoint) == 0
-            && PlainFile.Same(PlainFile.FinalPath(folder), path) && Whose.OwnerTrusted(folder) && Whose.Closed(folder);
+        if ((info.Attributes & PlainFile.IsDirectory) == 0) return "not a folder";
+        if ((info.Attributes & PlainFile.IsReparsePoint) != 0) return "a link";
+        string final = PlainFile.FinalPath(folder);
+        if (!PlainFile.Same(final, path)) return "really " + final + ", not " + path;
+        if (!Whose.OwnerTrusted(folder)) return "somebody else's: " + Whose.Say(folder);
+        if (!Whose.Closed(folder)) return "others may write to it: " + Whose.Say(folder);
+        return null;
     }
 
     void MakeFolder() {
@@ -474,6 +489,7 @@ function Open-Aside([string]$Path) {
 Add-Type -TypeDefinition $native
 $Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Folder).TrimEnd('\')
 $data = New-Object DataFolder $Folder
+if ($data.Reason) { Write-Warning "What was at $Folder was renamed, and a new folder made in its place: $($data.Reason)" }
 $contents = @{}
 $candidates = @()
 try {

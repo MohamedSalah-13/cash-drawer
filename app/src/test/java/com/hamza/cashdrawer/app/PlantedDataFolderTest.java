@@ -191,13 +191,13 @@ class PlantedDataFolderTest {
         Files.writeString(user.resolve("settings.properties"), "printer=OLD\n");
         closed020();
 
-        install("-AdoptFrom", user.toString());
+        String said = install("-AdoptFrom", user.toString());
+        assertEquals(List.of("CashDrawer"), names(programData), () -> "the same folder: none was put aside. " + said);
         assertFolderIsClosed();
         assertEquals("printer=XP-80C\n", read("settings.properties"));
         assertEquals("log\n", read("openings.csv"));
         assertEquals("waiting\n", read("openings.pending.csv"));
         assertEquals("an administrator's\n", read("accounts.xlsx"));
-        assertEquals(List.of("CashDrawer"), names(programData), "the same folder: none was put aside");
         assertEquals(FILES.size() + 1, names(folder).size(), "the same files: none was put aside");
     }
 
@@ -360,12 +360,12 @@ class PlantedDataFolderTest {
         closed020();
         run("icacls", folder.resolve("openings.csv").toString(), "/setowner", USERS);
 
-        install();
+        String said = install();
+        assertEquals(List.of("CashDrawer"), names(programData), () -> "the folder is kept. " + said);
         assertFolderIsClosed();
         assertOwnedByAdministrators();
         assertEquals("log\n", read("openings.csv"));
         assertEquals("log\n", Files.readString(putAside(folder, "openings.csv")));
-        assertEquals(List.of("CashDrawer"), names(programData), "the folder is kept");
     }
 
     /** A folder as 0.2.0 left it, before {@link #closed020()}; whoever runs the test made it, as the installer did. */
@@ -482,8 +482,9 @@ class PlantedDataFolderTest {
         return line.substring(line.indexOf("S-1-")).replace("\"", "").strip();
     }
 
-    private void install(String... more) throws Exception {
-        run(Stream.concat(Stream.of(command(SCRIPT)), Stream.of(more)).toArray(String[]::new));
+    /** Answers what the script said. */
+    private String install(String... more) throws Exception {
+        return run(Stream.concat(Stream.of(command(SCRIPT)), Stream.of(more)).toArray(String[]::new));
     }
 
     private String[] command(Path script) {
