@@ -38,12 +38,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 class PlantedDataFolderTest {
 
     private static final Path SCRIPT = Path.of("..", "packaging", "protect-data.ps1");
+    /** 0.2.0's own script, as its installer ran it: what it left is what an upgrade meets. */
+    private static final Path SCRIPT_020 = Path.of("src", "test", "resources", "protect-data-0.2.0.ps1");
     private static final List<String> FILES = List.of("settings.properties", "openings.csv", "openings.pending.csv",
             "openings.lock", "tray.lock");
     private static final String EVERYONE = "*S-1-1-0";
     private static final String SYSTEM = "*S-1-5-18";
     private static final String ADMINS = "*S-1-5-32-544";
     private static final String USERS = "*S-1-5-32-545";
+    private static final String CREATOR_OWNER = "*S-1-3-0";
 
     @TempDir
     Path root;
@@ -180,6 +183,49 @@ class PlantedDataFolderTest {
         assertEquals(List.of(), names(elsewhere));
     }
 
+    /** The other tests of an upgrade stand on this: what they start from is what an install of 0.2.0 leaves. */
+    @Test
+    void whatAnInstallOf020LeavesIsClosedAndTheAdministrators() throws Exception {
+        made020();
+        closed020();
+        assertEquals("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)", sddl(folder));
+        if (elevated()) {
+            assertEquals("O:BA", security(folder, "Owner"), "the folder");
+            for (String name : FILES) {
+                assertEquals("O:BA", security(folder.resolve(name), "Owner"), name);
+            }
+        }
+    }
+
+    /** Temporary: where CI's explicit entry for the installing account comes from. */
+    @Test
+    void diagnosis() throws Exception {
+        likeProgramData(programData);
+        System.out.println("DIAG temp " + both(root.getParent()) + "\nDIAG root " + both(root));
+        for (Path in : List.of(root, programData)) {
+            String where = in == root ? "temp" : "ProgramData-like";
+            Path java = Files.createDirectory(in.resolve("by-java"));
+            Path cmd = in.resolve("by-cmd");
+            run("cmd", "/c", "mkdir", cmd.toString());
+            Path powershell = in.resolve("by-powershell");
+            run("powershell.exe", "-NoProfile", "-Command", "New-Item -ItemType Directory '" + powershell + "'");
+            for (Path made : List.of(java, cmd, powershell)) {
+                System.out.println("DIAG " + where + " " + made.getFileName() + " made   " + both(made));
+                if (elevated()) {
+                    run("icacls", made.toString(), "/setowner", ADMINS, "/L");
+                    System.out.println("DIAG " + where + " " + made.getFileName() + " owned  " + both(made));
+                }
+                run("icacls", made.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F",
+                        ADMINS + ":(OI)(CI)F", USERS + ":(OI)(CI)RX");
+                System.out.println("DIAG " + where + " " + made.getFileName() + " closed " + both(made));
+            }
+        }
+    }
+
+    private static String both(Path file) throws Exception {
+        return security(file, "Owner") + " " + sddl(file);
+    }
+
     @Test
     void anUpgradeFrom020KeepsTheFolderTheSettingsAndTheLog() throws Exception {
         made020();
@@ -233,7 +279,6 @@ class PlantedDataFolderTest {
     void linksPlantedBefore020ClosedTheFolderGo() throws Exception {
         made020();
         Path elsewhere = Files.createDirectory(root.resolve("elsewhere"));
-        Files.delete(folder.resolve("openings.csv"));
         junction(folder.resolve("openings.csv"), elsewhere);
         closed020();
         Path victim = secret();
@@ -368,33 +413,23 @@ class PlantedDataFolderTest {
         assertEquals("log\n", Files.readString(putAside(folder, "openings.csv")));
     }
 
-    /** A folder as 0.2.0 left it, before {@link #closed020()}; whoever runs the test made it, as the installer did. */
-    private void made020() throws IOException {
-        Files.createDirectory(folder);
-        for (String name : FILES) {
-            Files.createFile(folder.resolve(name));
-        }
+    /**
+     * The folder as 0.2.0's Setup made it, before its script ran: by Windows alone, in a folder with the permissions of
+     * %ProgramData%. Whoever runs the test may also clean up in that one, which its folders do not inherit.
+     */
+    private void made020() throws Exception {
+        likeProgramData(programData);
+        run("cmd", "/c", "mkdir", folder.toString());
     }
 
-    /** The commands 0.2.0's script closed the folder with. */
+    private static void likeProgramData(Path parent) throws Exception {
+        run("icacls", parent.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
+                CREATOR_OWNER + ":(OI)(CI)(IO)F", USERS + ":(OI)(CI)RX", "*" + me() + ":F");
+        run("icacls", parent.toString(), "/grant", USERS + ":(CI)(WD,AD,WEA,WA)");
+    }
+
     private void closed020() throws Exception {
-        if (elevated()) {
-            run("icacls", folder.toString(), "/setowner", ADMINS, "/L");
-        }
-        run("icacls", folder.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":(OI)(CI)F", ADMINS + ":(OI)(CI)F",
-                USERS + ":(OI)(CI)RX");
-        for (String name : FILES) {
-            Path file = folder.resolve(name);
-            if (elevated()) {
-                run("icacls", file.toString(), "/setowner", ADMINS, "/L");
-            }
-            if (name.equals("settings.properties")) {
-                run("icacls", file.toString(), "/reset");
-                continue;
-            }
-            run("icacls", file.toString(), "/inheritance:r", "/grant:r", SYSTEM + ":F", ADMINS + ":F",
-                    USERS + ":" + (name.equals("openings.csv") ? "(RD,REA,RA,RC,S,AD,WA,WEA)" : "M"));
-        }
+        run(command(SCRIPT_020));
     }
 
     /** A file only this user may read. */
