@@ -234,6 +234,24 @@ class OversightTest {
         assertEquals("cashiers.taken", refusal("Ali", "9999", "9999", there, owners));
     }
 
+    @Test
+    void theOwnersNumberStaysWhileACashierHasOne() {
+        List<Cashier> there = List.of(new Cashier("منى", Pin.encode("1111".toCharArray())));
+        assertEquals("settings.secret.needed", pinRefusal("", "", there));
+        assertNull(pinRefusal("", "", List.of()), "with no cashier it can be removed");
+        assertNull(pinRefusal("9999", "9999", there));
+        assertEquals("settings.secret.differ", pinRefusal("9999", "", there));
+        assertEquals("settings.secret.differ", pinRefusal("", "9999", List.of()));
+        assertEquals("cashiers.taken", pinRefusal("1111", "1111", there));
+        assertEquals("settings.secret.short", pinRefusal("999", "999", there));
+
+        String owners = Pin.encode("9999".toCharArray());
+        assertTrue(with(there, "").cashiersWithoutOwner(), "settings written by hand are not saved as they are");
+        assertFalse(with(there, owners).cashiersWithoutOwner());
+        assertFalse(with(List.of(), "").cashiersWithoutOwner());
+        assertFalse(with(List.of(), owners).cashiersWithoutOwner());
+    }
+
     // ---- the settings' other new fields ----
 
     @Test
@@ -357,6 +375,80 @@ class OversightTest {
         assertEquals(0, older.follow(60).asked, "a newer opening took its place");
     }
 
+    /** The follower's thread, a step at a time, and a printer on it that says nothing. */
+    private static final class Trigger {
+        final Deque<Runnable> waiting = new ArrayDeque<>();
+        final DrawerFollower follower = new DrawerFollower(waiting::add, () -> 0, millis -> { });
+        final List<String> events = new ArrayList<>();
+        Runnable whileAsked = () -> { };
+        int asked;
+
+        void open() {
+            open(new DrawerConfig(DrawerConfig.Type.NETWORK, "", "till", 9100, "", 0, DrawerKick.standard()));
+        }
+
+        void open(DrawerConfig config) {
+            follower.opened(config, new Settings.Sense(true, OPEN, 60), () -> {
+                asked++;
+                whileAsked.run();
+                throw new DrawerException(DrawerException.Reason.NO_STATUS, "P");
+            }, new DrawerSense.Events() {
+                @Override
+                public void closed(long seconds) {
+                    events.add("closed");
+                }
+
+                @Override
+                public void leftOpen(long seconds) {
+                    events.add("left open");
+                }
+
+                @Override
+                public void noStatus() {
+                    events.add("no status");
+                }
+            });
+        }
+
+        Trigger run() {
+            while (!waiting.isEmpty()) {
+                waiting.poll().run();
+            }
+            return this;
+        }
+    }
+
+    @Test
+    void anOpeningThatWaitedWhileTheTriggerWasFoundSilentAsksItNothing() {
+        Trigger trigger = new Trigger();
+        trigger.whileAsked = () -> {
+            trigger.whileAsked = () -> { };
+            trigger.open();
+        };
+        trigger.open();
+        trigger.run();
+        assertEquals(1, trigger.asked, "a second question would open the drawer the cashier has closed");
+        assertEquals(List.of("no status"), trigger.events, "said once");
+        trigger.open();
+        assertTrue(trigger.waiting.isEmpty(), "nor is it followed after the next opening");
+    }
+
+    @Test
+    void aSilentDrawerIsAskedAgainOnceTheSettingsChangeAndAnotherDrawerAtOnce() {
+        Trigger trigger = new Trigger();
+        trigger.open();
+        assertEquals(1, trigger.run().asked);
+        trigger.follower.settingsChanged();
+        trigger.open();
+        assertEquals(2, trigger.run().asked);
+        trigger.open(new DrawerConfig(DrawerConfig.Type.NETWORK, "", "other", 9100, "", 0, DrawerKick.standard()));
+        assertEquals(3, trigger.run().asked);
+        trigger.follower.settingsChanged();
+        trigger.open();
+        trigger.follower.settingsChanged();
+        assertEquals(3, trigger.run().asked, "what waited when the settings changed is let go");
+    }
+
     // ---- the support report ----
 
     @Test
@@ -409,6 +501,10 @@ class OversightTest {
 
     private static String refusal(String name, String typed, String again, List<Cashier> there, String owners) {
         return CashiersWindow.refusal(name, typed.toCharArray(), again.toCharArray(), there, owners);
+    }
+
+    private static String pinRefusal(String typed, String again, List<Cashier> there) {
+        return SettingsWindow.pinRefusal(typed.toCharArray(), again.toCharArray(), there);
     }
 
     private static Settings with(List<Cashier> cashiers, String pin) {

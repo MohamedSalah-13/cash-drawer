@@ -561,6 +561,10 @@ final class SettingsWindow extends Stage {
 
     private void save() {
         read().ifPresent(settings -> {
+            if (settings.cashiersWithoutOwner()) {
+                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.needed"));
+                return;
+            }
             try {
                 settings.save(AppPaths.settingsFile());
             } catch (AccessDeniedException protectedByWindows) {
@@ -640,7 +644,25 @@ final class SettingsWindow extends Stage {
         changePin.setGraphic(Fx.icon(MaterialDesignS.SHIELD_KEY_OUTLINE, 16));
     }
 
-    /** A new secret number typed twice; both left empty removes it. Kept when the settings are saved. */
+    /** Why the owner's number cannot be {@code typed}, or be removed, as a key of the messages; null when it can. */
+    static String pinRefusal(char[] typed, char[] again, List<Cashier> cashiers) {
+        if (!Arrays.equals(typed, again)) {
+            return "settings.secret.differ";
+        }
+        if (typed.length == 0) {
+            // The settings and the report would ask for nothing, and be any cashier's.
+            return cashiers.isEmpty() ? null : "settings.secret.needed";
+        }
+        if (cashiers.stream().anyMatch(cashier -> Pin.matches(cashier.secret(), typed))) {
+            return "cashiers.taken";
+        }
+        return typed.length < Pin.SHORTEST ? "settings.secret.short" : null;
+    }
+
+    /**
+     * A new secret number typed twice; both left empty removes it, where no cashier has one. Kept when the settings are
+     * saved.
+     */
     private void changePin() {
         PasswordField first = new PasswordField();
         PasswordField second = new PasswordField();
@@ -661,16 +683,11 @@ final class SettingsWindow extends Stage {
         first.clear();
         second.clear();
         try {
-            if (!Arrays.equals(typed, again)) {
-                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.differ"));
-            } else if (typed.length == 0) {
-                secret = "";
-            } else if (cashiers.stream().anyMatch(cashier -> Pin.matches(cashier.secret(), typed))) {
-                Fx.say(this, Alert.AlertType.WARNING, Messages.text("cashiers.taken"));
-            } else if (typed.length < Pin.SHORTEST) {
-                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.short", Pin.SHORTEST));
+            String wrong = pinRefusal(typed, again, cashiers);
+            if (wrong != null) {
+                Fx.say(this, Alert.AlertType.WARNING, Messages.text(wrong, Pin.SHORTEST));
             } else {
-                secret = Pin.encode(typed);
+                secret = typed.length == 0 ? "" : Pin.encode(typed);
             }
         } finally {
             Pin.forget(typed);

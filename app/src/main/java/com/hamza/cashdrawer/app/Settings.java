@@ -110,6 +110,14 @@ public record Settings(DrawerConfig drawer, String hotkey, boolean watch, String
         return hasPin() || !cashiers.isEmpty();
     }
 
+    /**
+     * Whether cashiers have numbers and the owner has none: the settings and the day's report would then ask for
+     * nothing, and be any cashier's. Such settings are not saved by their window.
+     */
+    boolean cashiersWithoutOwner() {
+        return !hasPin() && !cashiers.isEmpty();
+    }
+
     /** Whose number {@code typed} is: a cashier's name, or an empty one for the owner's. Nothing for nobody's. */
     Optional<String> whose(char[] typed) {
         if (hasPin() && Pin.matches(pin, typed)) {

@@ -1,6 +1,5 @@
 package com.hamza.cashdrawer.app;
 
-import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerException;
 import com.hamza.cashdrawer.core.PrintWatcher;
 import com.hamza.updater.AppUpdater;
@@ -29,7 +28,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
@@ -74,10 +72,7 @@ final class TrayApp {
         thread.setDaemon(true);
         return thread;
     });
-    /** Counts the openings followed; a follower that is not the newest ends. */
-    private final AtomicLong follows = new AtomicLong();
-    /** The drawer whose printer did not say whether it is open: not asked again until the settings change. */
-    private volatile DrawerConfig silentDrawer;
+    private final DrawerFollower follower = new DrawerFollower(sensing, System::nanoTime, Thread::sleep);
 
     /** Guards the watch, its tries and its generation: the settings, the keeper and the watch's own thread meet here. */
     private final Object watchLock = new Object();
@@ -246,41 +241,25 @@ final class TrayApp {
         }
     }
 
-    /**
-     * After an opening, asks the printer until the drawer is closed, where the settings say so. A newer opening takes
-     * the older one's place: one drawer, followed once.
-     */
+    /** After an opening, asks the printer until the drawer is closed, where the settings say so. */
     private void followDrawer(Settings now) {
-        if (!now.sense().asks() || !now.drawer().answersStatus() || now.drawer().equals(silentDrawer)) {
-            return;
-        }
-        long follow = follows.incrementAndGet();
-        sensing.execute(() -> {
-            try {
-                DrawerSense.follow(now.drawer()::drawerLine, now.sense().open(), now.sense().alertSeconds(),
-                        System::nanoTime, Thread::sleep, () -> follows.get() != follow, new DrawerSense.Events() {
-                            @Override
-                            public void closed(long seconds) {
-                                service.closed(seconds);
-                            }
+        follower.opened(now.drawer(), now.sense(), now.drawer()::drawerLine, new DrawerSense.Events() {
+            @Override
+            public void closed(long seconds) {
+                service.closed(seconds);
+            }
 
-                            @Override
-                            public void leftOpen(long seconds) {
-                                service.leftOpen(seconds);
-                                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.leftopen", seconds),
-                                        TrayIcon.MessageType.WARNING);
-                            }
+            @Override
+            public void leftOpen(long seconds) {
+                service.leftOpen(seconds);
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.leftopen", seconds),
+                        TrayIcon.MessageType.WARNING);
+            }
 
-                            @Override
-                            public void noStatus() {
-                                // Until the settings change: asking again could open a trigger's drawer again.
-                                silentDrawer = now.drawer();
-                                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.nostatus"),
-                                        TrayIcon.MessageType.WARNING);
-                            }
-                        });
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            @Override
+            public void noStatus() {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.nostatus"),
+                        TrayIcon.MessageType.WARNING);
             }
         });
     }
@@ -456,8 +435,7 @@ final class TrayApp {
                     new SettingsWindow.Updates(installedVersion(), () -> updates.checkNow()),
                     saved -> {
                         settings = saved;
-                        silentDrawer = null;
-                        follows.incrementAndGet();
+                        follower.settingsChanged();
                         Messages.use(saved.language());
                         icon.setPopupMenu(menu());
                         registerHotkey();

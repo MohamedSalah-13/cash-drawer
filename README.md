@@ -243,7 +243,8 @@ ask for no secret number - they are other programs - but each opening is in the 
 change.
 
 **A number for each cashier** is added beside it, once the owner's is set. A cashier's number opens the drawer and nothing
-else: the settings and the day's report ask for the owner's. No two people may have the same number.
+else: the settings and the day's report ask for the owner's, so it cannot be removed while a cashier
+has one. No two people may have the same number.
 
 ### The HTTP address for web programs
 
