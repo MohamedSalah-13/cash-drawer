@@ -283,8 +283,9 @@ const { opened, error } = await r.json();
 [docs/STATUS.md](docs/STATUS.md). الأول في الترتيب:
 
 - التجربة على طابعة ودرج حقيقيين ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
-- رقم الفاتورة في سجل الفتح ([#23](https://github.com/MohamedSalah-13/cash-drawer/issues/23)).
-- مراقبة إيصالات برنامج بعينه باسم المستند ([#12](https://github.com/MohamedSalah-13/cash-drawer/issues/12)).
+- تجربة الجديد على العتاد: حالة الدرج ([#13](https://github.com/MohamedSalah-13/cash-drawer/issues/13))، وأوامر
+  Star والأمر المخصص ([#25](https://github.com/MohamedSalah-13/cash-drawer/issues/25))، ونبضة DTR أو RTS
+  ([#26](https://github.com/MohamedSalah-13/cash-drawer/issues/26)).
 
 ## الترخيص
 

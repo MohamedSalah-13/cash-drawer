@@ -279,9 +279,9 @@ The open work is in the [issues](https://github.com/MohamedSalah-13/cash-drawer/
 in [docs/STATUS.md](docs/STATUS.md) (Arabic). First in line:
 
 - Try it on a real printer and drawer ([#5](https://github.com/MohamedSalah-13/cash-drawer/issues/5)).
-- The invoice number in the opening log ([#23](https://github.com/MohamedSalah-13/cash-drawer/issues/23)).
-- Watch only the receipts a program prints, by document name
-  ([#12](https://github.com/MohamedSalah-13/cash-drawer/issues/12)).
+- Try what is new on hardware: the drawer's state ([#13](https://github.com/MohamedSalah-13/cash-drawer/issues/13)), Star
+  and custom commands ([#25](https://github.com/MohamedSalah-13/cash-drawer/issues/25)), and a pulse of DTR or RTS
+  ([#26](https://github.com/MohamedSalah-13/cash-drawer/issues/26)).
 
 ## License
 
