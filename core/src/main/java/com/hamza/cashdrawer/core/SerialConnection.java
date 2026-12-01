@@ -5,6 +5,8 @@ import com.fazecast.jSerialComm.SerialPort;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntSupplier;
 
 /**
  * The drawer on a serial port, with no printer: a USB drawer trigger (which Windows shows as a COM port), or an RS-232
@@ -18,6 +20,14 @@ public final class SerialConnection implements DrawerConnection {
     private static final int ANSWER_MILLIS = 1000;
     /** Beyond the bits' own time: the port's hardware buffer, and the driver's reply that the buffer is empty. */
     private static final int SLACK_MILLIS = 20;
+    /**
+     * Windows' ERROR_ACCESS_DENIED: another program has the port open. One that this program has open is refused with
+     * the code of a port that is not there, so within the program it is {@link Turns} that keeps them apart.
+     */
+    static final int BUSY = 5;
+    /** How often, and how many times, a port another program has open is tried: longer than a question holds it. */
+    static final int BUSY_MILLIS = 50;
+    static final int BUSY_TRIES = 30;
 
     /** What opens the drawer on the port. */
     public enum Opening {
@@ -75,6 +85,13 @@ public final class SerialConnection implements DrawerConnection {
     @Override
     public void send(byte[] command) throws DrawerException {
         SerialPort serial = port();
+        Turns.in(port, () -> {
+            send(serial, command);
+            return null;
+        });
+    }
+
+    private void send(SerialPort serial, byte[] command) throws DrawerException {
         if (opening != Opening.DATA) {
             pulse(new Lines() {
                 @Override
@@ -84,7 +101,7 @@ public final class SerialConnection implements DrawerConnection {
 
                 @Override
                 public boolean open() {
-                    return serial.openPort();
+                    return opened(serial);
                 }
 
                 @Override
@@ -109,6 +126,10 @@ public final class SerialConnection implements DrawerConnection {
     /** Sends {@code question} and answers what comes back within a second; nothing when nothing does. */
     byte[] ask(byte[] question) throws DrawerException {
         SerialPort serial = port();
+        return Turns.in(port, () -> ask(serial, question));
+    }
+
+    private byte[] ask(SerialPort serial, byte[] question) throws DrawerException {
         serial.setComPortTimeouts(SerialPort.TIMEOUT_READ_SEMI_BLOCKING | SerialPort.TIMEOUT_WRITE_BLOCKING,
                 ANSWER_MILLIS, TIMEOUT_MILLIS);
         open(serial);
@@ -164,9 +185,32 @@ public final class SerialConnection implements DrawerConnection {
     }
 
     private void open(SerialPort serial) throws DrawerException {
-        if (!serial.openPort()) {
+        if (!opened(serial)) {
             throw new DrawerException(DrawerException.Reason.SERIAL_FAILED, port, "the port did not open");
         }
+    }
+
+    private static boolean opened(SerialPort serial) {
+        return opened(serial::openPort, serial::getLastErrorCode, Thread::sleep);
+    }
+
+    /**
+     * Opens the port, and tries again for a moment while another program has it: the tray program asking about the
+     * drawer as "CashDrawerCli open" comes, or the other way round. A port that is not there is refused at once.
+     */
+    static boolean opened(BooleanSupplier open, IntSupplier error, Pause pause) {
+        for (int tries = 1; !open.getAsBoolean(); tries++) {
+            if (error.getAsInt() != BUSY || tries >= BUSY_TRIES) {
+                return false;
+            }
+            try {
+                pause.millis(BUSY_MILLIS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
     }
 
     private void write(SerialPort serial, byte[] bytes) throws DrawerException {

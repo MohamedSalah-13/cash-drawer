@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -129,6 +130,113 @@ class ConnectionsTest {
         assertEquals(DrawerException.Reason.SERIAL_FAILED, assertThrows(DrawerException.class,
                 () -> SerialConnection.pulse(shut, SerialConnection.Opening.DTR, 1, "COM3", millis -> { })).reason());
         assertEquals(List.of("-/-", "open"), shut.done);
+    }
+
+    // ---- one at a time ----
+
+    @Test
+    void aPortAnotherProgramHasIsTriedAgainForLongerThanAQuestionHoldsIt() {
+        List<Long> waits = new ArrayList<>();
+        int[] tries = {0};
+        assertTrue(SerialConnection.opened(() -> ++tries[0] == 4, () -> SerialConnection.BUSY, waits::add));
+        assertEquals(3, waits.size());
+
+        waits.clear();
+        assertFalse(SerialConnection.opened(() -> false, () -> SerialConnection.BUSY, waits::add), "in use for good");
+        long waited = waits.stream().mapToLong(Long::longValue).sum();
+        assertTrue(waited > 1000 && waited < 2000, "a question holds the port for a second; waited " + waited);
+
+        waits.clear();
+        assertFalse(SerialConnection.opened(() -> false, () -> 2, waits::add));
+        assertEquals(List.of(), waits, "a port that is not there is said at once");
+    }
+
+    /** Everything that uses a port or a printer waits for whoever has it, in whatever case its name is written. */
+    @Test
+    void whatUsesAPortOrAPrinterWaitsItsTurn() throws Exception {
+        byte[] bytes = DrawerKick.standard().command();
+        waitsFor("COM250", () -> new SerialConnection("com250", 0).send(bytes));
+        waitsFor("COM250", () -> new SerialConnection("COM250", 0).ask(bytes));
+        waitsFor("COM250", () -> new SerialConnection("COM250", 0, SerialConnection.Opening.DTR, 1).send(bytes));
+        int free;
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            free = probe.getLocalPort();
+        }
+        waitsFor("127.0.0.1:" + free, () -> new NetworkConnection("127.0.0.1", free).send(bytes));
+        waitsFor("127.0.0.1:" + free, () -> new NetworkConnection("127.0.0.1", free).ask(bytes));
+        assertFalse(Turns.of("COM250").isLocked(), "a failure gives the turn back");
+        assertFalse(Turns.of("COM250") == Turns.of("COM251"), "and no port waits for another");
+    }
+
+    private interface Use {
+        void it() throws DrawerException;
+    }
+
+    private static void waitsFor(String place, Use use) throws Exception {
+        ReentrantLock turn = Turns.of(place);
+        CompletableFuture<DrawerException> failure = new CompletableFuture<>();
+        Thread user = new Thread(() -> {
+            try {
+                use.it();
+                failure.complete(null);
+            } catch (DrawerException e) {
+                failure.complete(e);
+            } catch (Throwable e) {
+                failure.completeExceptionally(e);
+            }
+        });
+        user.setDaemon(true);
+        assertTrue(turn.tryLock(5, TimeUnit.SECONDS), "the turn was not given back");
+        try {
+            user.start();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!turn.hasQueuedThread(user) && !failure.isDone() && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            assertTrue(turn.hasQueuedThread(user), place);
+        } finally {
+            turn.unlock();
+        }
+        assertInstanceOf(DrawerException.class, failure.get(10, TimeUnit.SECONDS), "there is nothing there to open");
+        user.join(5000);
+    }
+
+    @Test
+    void anOpeningWaitsForAQuestionToANetworkPrinterAndIsThenTaken() throws Exception {
+        try (ServerSocket printer = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            printer.setSoTimeout(5000);
+            NetworkConnection connection = new NetworkConnection("127.0.0.1", printer.getLocalPort());
+            CompletableFuture<byte[]> answer = CompletableFuture.supplyAsync(() -> {
+                try {
+                    return connection.ask(DrawerStatus.question());
+                } catch (DrawerException e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            try (Socket asked = printer.accept()) {
+                asked.getInputStream().readNBytes(3);
+                CompletableFuture<Void> opening = CompletableFuture.runAsync(() -> {
+                    try {
+                        connection.send(DrawerKick.standard().command());
+                    } catch (DrawerException e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                ReentrantLock turn = Turns.of("127.0.0.1:" + printer.getLocalPort());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!turn.hasQueuedThreads() && !opening.isDone() && System.nanoTime() < deadline) {
+                    Thread.sleep(5);
+                }
+                assertFalse(opening.isDone(), "the printer still has the question");
+                asked.getOutputStream().write(0x12);
+                assertArrayEquals(new byte[]{0x12}, answer.get(5, TimeUnit.SECONDS));
+                try (Socket opened = printer.accept()) {
+                    opened.setSoTimeout(5000);
+                    assertArrayEquals(DrawerKick.standard().command(), opened.getInputStream().readAllBytes());
+                }
+                opening.get(5, TimeUnit.SECONDS);
+            }
+        }
     }
 
     // ---- the drawer's state ----

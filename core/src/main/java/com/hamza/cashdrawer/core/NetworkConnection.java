@@ -37,6 +37,11 @@ public final class NetworkConnection implements DrawerConnection {
         if (host.isEmpty()) {
             throw new DrawerException(DrawerException.Reason.NO_HOST, "");
         }
+        // Many printers take one connection at a time.
+        return Turns.in(host + ":" + port, () -> connected(bytes, answered));
+    }
+
+    private byte[] connected(byte[] bytes, boolean answered) throws DrawerException {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(host, port), TIMEOUT_MILLIS);
             socket.setSoTimeout(answered ? ANSWER_MILLIS : TIMEOUT_MILLIS);
