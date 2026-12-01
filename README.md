@@ -61,6 +61,15 @@ English.
 
 ## What's New
 
+### 0.2.1
+
+- **The data folder is safe from whoever made it first:** in 0.2.0, a cashier who had made `%ProgramData%\CashDrawer`
+  before the install, or put a link there, could change the settings or the log afterwards. The installer replaces such
+  a folder, and an update repairs what 0.2.0 left.
+- **0.1.0's settings come over** when the administrator who installs is not the one who used the program.
+- **Setup says it** when the folder could not be protected or earlier settings could not be carried over, in an update
+  from inside the program too.
+
 ### 0.2.0
 
 - **The printer that is off:** an opening through a printer counts only once the printer has taken the command. A
@@ -177,7 +186,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### Using the library from Java
 
 `core` is not published to a Maven repository yet. Run `mvn install`, then depend on
-`com.hamza.cashdrawer:cash-drawer-core:0.2.0`:
+`com.hamza.cashdrawer:cash-drawer-core:0.2.1`:
 
 ```java
 // A drawer on the Windows printer "XP-80C": pin 2, a 50 ms pulse.
@@ -190,8 +199,8 @@ A drawer that does not open throws a `DrawerException` whose `reason()` says why
 
 The settings and the log live in `%ProgramData%\CashDrawer`: one folder for the whole computer, so every Windows
 user of the till shares one drawer, one set of settings and one log. Neither an upgrade nor an uninstall touches it.
-Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; the installer of 0.2.0 copies the installing user's
-files over. After 0.2.0, where that user has none, it copies those of the user who used the program last.
+Version 0.1.0 kept them in each user's `%APPDATA%\CashDrawer`; the installer copies the installing user's
+files over. Since 0.2.1, where that user has none, it copies those of the user who used the program last.
 
 Windows lets any user make a folder in `%ProgramData%`. A folder that a user other than an administrator made there
 first, or one that others may write to, is not used by the installer: it is renamed `CashDrawer.old-...`, nothing in
