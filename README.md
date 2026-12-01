@@ -70,10 +70,16 @@ The command is ESC/POS (`ESC p`), Star line mode (`BEL`, `SUB`), or the bytes a 
 
 ## What's New
 
-### Not released yet
+### 0.3.0
 
-- What an opening was for in the log, print patterns, the day's report and its limit, a number for each cashier, the
-  drawer's state, Star and custom commands, DTR/RTS, the linking page, `diagnose`, and windows in English.
+- **The log says what each opening was for:** the print's document name, or the invoice number a program sends.
+- **Receipts only:** patterns for document names choose which prints open the drawer.
+- **The day's report,** and a warning when openings without a sale pass a limit.
+- **A number for each cashier,** which opens the drawer and nothing else.
+- **The drawer's state:** when it was closed, and a warning when it is left open.
+- **Other commands:** Star line mode, custom bytes, and a pulse of a COM port's DTR or RTS line.
+- **For whoever links a program:** a page at the local web address, and `diagnose` for a support report.
+- **The windows in English.** The settings from before stay as they are, and in Arabic.
 - None of it was tried on a real printer, drawer or trigger yet.
 
 ### 0.2.1
@@ -205,7 +211,7 @@ java -cp app/target/cash-drawer.jar com.hamza.cashdrawer.app.AppIcon --window ap
 ### Using the library from Java
 
 `core` is not published to a Maven repository yet. Run `mvn install`, then depend on
-`com.hamza.cashdrawer:cash-drawer-core:0.2.1`:
+`com.hamza.cashdrawer:cash-drawer-core:0.3.0`:
 
 ```java
 // A drawer on the Windows printer "XP-80C": pin 2, a 50 ms pulse.
