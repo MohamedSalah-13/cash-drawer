@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * Where this program keeps its files on a computer: {@code %ProgramData%\CashDrawer}, one folder for the whole
  * computer, as the program is installed for the whole computer. Every Windows user of the till sees the same drawer,
- * the same settings and one log; the installer lets every user write there.
+ * the same settings and one log; the installer lets a cashier read the settings and add to the log, nothing more.
  *
  * <p>Version 0.1.0 kept them in each user's own {@code %APPDATA%\CashDrawer}. {@link #adoptUserFiles()} copies that
  * user's files over once, when the computer's folder has none yet.

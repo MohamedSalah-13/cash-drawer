@@ -3,6 +3,8 @@ package com.hamza.cashdrawer.app;
 import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerException;
 import com.hamza.cashdrawer.core.DrawerKick;
+import com.hamza.cashdrawer.core.DrawerStatus;
+import com.hamza.cashdrawer.core.SerialConnection;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -177,8 +179,42 @@ class AppTest {
     }
 
     @Test
+    void theTwoLanguagesSayTheSameThings() {
+        ResourceBundle arabic = Messages.bundle(true);
+        ResourceBundle english = Messages.bundle(false);
+        assertEquals(new java.util.TreeSet<>(arabic.keySet()), new java.util.TreeSet<>(english.keySet()));
+        java.util.regex.Pattern value = java.util.regex.Pattern.compile("%.");
+        for (String key : arabic.keySet()) {
+            // A word missing from the English file would be answered by the Arabic one, its parent.
+            assertEquals(value.matcher(arabic.getString(key)).results().map(r -> r.group()).toList(),
+                    value.matcher(english.getString(key)).results().map(r -> r.group()).toList(), key);
+            assertTrue(key.equals("settings.language.ARABIC") || english.getString(key).chars()
+                    .noneMatch(c -> Character.UnicodeBlock.of(c) == Character.UnicodeBlock.ARABIC), key);
+        }
+    }
+
+    @Test
+    void theWindowsSpeakTheLanguageTheyAreToldWhateverWindowsSpeaks() {
+        java.util.Locale windows = java.util.Locale.getDefault();
+        try {
+            for (java.util.Locale locale : List.of(java.util.Locale.US, java.util.Locale.forLanguageTag("ar-EG"))) {
+                java.util.Locale.setDefault(locale);
+                Messages.use(Language.ENGLISH);
+                assertEquals("Cash Drawer", Messages.text("app.name"));
+                assertEquals(javafx.geometry.NodeOrientation.LEFT_TO_RIGHT, Messages.orientation());
+                Messages.use(Language.ARABIC);
+                assertEquals("درج الكاشير", Messages.text("app.name"));
+                assertEquals(javafx.geometry.NodeOrientation.RIGHT_TO_LEFT, Messages.orientation());
+            }
+        } finally {
+            java.util.Locale.setDefault(windows);
+            Messages.use(Language.ARABIC);
+        }
+    }
+
+    @Test
     void everyRefusalHasItsArabicSentence() {
-        ResourceBundle bundle = ResourceBundle.getBundle("com.hamza.cashdrawer.app.messages");
+        ResourceBundle bundle = Messages.bundle(true);
         for (DrawerException.Reason reason : DrawerException.Reason.values()) {
             assertDoesNotThrow(() -> bundle.getString("error." + reason.name()), reason.name());
             assertTrue(!Messages.of(new DrawerException(reason, "X")).startsWith("error."), reason.name());
@@ -189,15 +225,27 @@ class AppTest {
         for (DrawerKick.Pin pin : DrawerKick.Pin.values()) {
             assertDoesNotThrow(() -> bundle.getString("settings.pin." + pin.name()));
         }
+        for (DrawerKick.Language language : DrawerKick.Language.values()) {
+            assertDoesNotThrow(() -> bundle.getString("settings.command." + language.name()));
+        }
+        for (SerialConnection.Opening opening : SerialConnection.Opening.values()) {
+            assertDoesNotThrow(() -> bundle.getString("settings.serial.opening." + opening.name()));
+        }
+        for (DrawerStatus.Line line : DrawerStatus.Line.values()) {
+            assertDoesNotThrow(() -> bundle.getString("settings.sense.open." + line.name()));
+        }
+        for (Language language : Language.values()) {
+            assertDoesNotThrow(() -> bundle.getString("settings.language." + language.name()));
+        }
     }
 
     @Test
     void everyWordTheProgramAsksForIsInTheBundle() throws Exception {
         // Messages.text answers a missing key with the key itself, so a typo shows on screen instead of failing.
-        ResourceBundle bundle = ResourceBundle.getBundle("com.hamza.cashdrawer.app.messages");
+        ResourceBundle bundle = Messages.bundle(true);
         // Every literal shaped like a key; a prefix that a name is added to ends with a dot and is left out. AppPaths
         // names files - settings.properties, tray.lock - not words.
-        java.util.regex.Pattern asked = java.util.regex.Pattern.compile("\"((?:app|tray|settings|pin|dialog)\\.[A-Za-z.]*[A-Za-z])\"");
+        java.util.regex.Pattern asked = java.util.regex.Pattern.compile("\"((?:app|tray|settings|pin|dialog|cashiers|report|page)\\.[A-Za-z.]*[A-Za-z])\"");
         try (var sources = Files.walk(Path.of("src/main/java"))) {
             for (Path source : sources.filter(p -> p.toString().endsWith(".java"))
                     .filter(p -> !p.endsWith("AppPaths.java")).toList()) {

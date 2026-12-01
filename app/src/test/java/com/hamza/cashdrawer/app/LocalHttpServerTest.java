@@ -35,18 +35,20 @@ class LocalHttpServerTest {
     Path folder;
 
     private final List<String> opened = new ArrayList<>();
+    private final List<String> references = new ArrayList<>();
     private DrawerException refusal;
     private LocalHttpServer door;
     private final HttpClient client = HttpClient.newHttpClient();
 
     @BeforeEach
     void openTheDoor() throws Exception {
-        door = new LocalHttpServer(0, TOKEN, reason -> {
+        door = new LocalHttpServer(0, TOKEN, (reason, reference) -> {
             if (refusal != null) {
                 throw refusal;
             }
             opened.add(reason);
-        });
+            references.add(reference);
+        }, () -> DrawerConfig.Type.NETWORK);
     }
 
     @AfterEach
@@ -78,6 +80,41 @@ class LocalHttpServerTest {
         assertEquals(403, wrong.statusCode());
         assertTrue(wrong.body().contains("TOKEN"));
         assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void theInvoiceAProgramNamesReachesTheLog() throws Exception {
+        assertEquals(200, get(at("/open?token=" + TOKEN + "&reason=INV-1234").toString()).statusCode());
+        assertEquals(200, get(at("/open?ref=%D9%81%D8%A7%D8%AA%D9%88%D8%B1%D8%A9+7&token=" + TOKEN).toString()).statusCode());
+        assertEquals(200, get(at("/open?token=" + TOKEN).toString()).statusCode());
+        assertEquals(List.of("INV-1234", "فاتورة 7", ""), references);
+        assertEquals(List.of(DrawerService.REASON_HTTP, DrawerService.REASON_HTTP, DrawerService.REASON_HTTP), opened,
+                "the report counts them as a web program's");
+    }
+
+    @Test
+    void theRootIsAPageForWhoeverLinksAProgramAndItOpensNothing() throws Exception {
+        HttpResponse<String> page = get(at("/").toString());
+        assertEquals(200, page.statusCode());
+        assertTrue(page.headers().firstValue("Content-Type").orElse("").startsWith("text/html"));
+        assertTrue(page.body().contains("http://127.0.0.1:" + door.port() + "/open"), page.body());
+        assertTrue(page.body().contains(Messages.text("settings.connection.NETWORK")));
+        assertTrue(!page.body().contains(TOKEN), "the page is read by anyone at the computer");
+        assertTrue(opened.isEmpty());
+    }
+
+    @Test
+    void thePageIsNoOtherSitesToReadOrToFrameAndRunsOnlyItsOwnScript() throws Exception {
+        HttpResponse<String> page = get(at("/").toString());
+        assertEquals("", page.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+        String policy = page.headers().firstValue("Content-Security-Policy").orElse("");
+        assertTrue(policy.contains("default-src 'none'") && policy.contains("frame-ancestors 'none'"), policy);
+        String nonce = policy.replaceAll(".*script-src 'nonce-([^']+)'.*", "$1");
+        assertTrue(page.body().contains("<script nonce=\"" + nonce + "\">"), policy);
+        assertNotEquals(policy, get(at("/").toString()).headers().firstValue("Content-Security-Policy").orElse(""));
+        String foreign = raw("GET / HTTP/1.1\r\nHost: drawer.attacker.example\r\nConnection: close\r\n\r\n");
+        assertTrue(foreign.startsWith("HTTP/1.1 403"), foreign);
+        assertEquals("&lt;a href=&quot;x&quot;&gt;&amp;", WebPage.escaped("<a href=\"x\">&"));
     }
 
     @Test
@@ -140,8 +177,8 @@ class LocalHttpServerTest {
 
     @Test
     void aDoorIsNotOpenedWithoutATokenAndATakenPortIsRefused() {
-        assertThrows(IllegalArgumentException.class, () -> new LocalHttpServer(0, " ", reason -> { }));
-        assertThrows(IOException.class, () -> new LocalHttpServer(door.port(), TOKEN, reason -> { }));
+        assertThrows(IllegalArgumentException.class, () -> new LocalHttpServer(0, " ", (reason, reference) -> { }));
+        assertThrows(IOException.class, () -> new LocalHttpServer(door.port(), TOKEN, (reason, reference) -> { }));
         assertNotEquals(LocalHttpServer.newToken(), LocalHttpServer.newToken());
         assertEquals(36, LocalHttpServer.newToken().length());
     }
