@@ -3,7 +3,6 @@ package com.hamza.cashdrawer.app;
 import atlantafx.base.theme.PrimerLight;
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.geometry.NodeOrientation;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
@@ -20,13 +19,23 @@ import java.util.function.Supplier;
 
 /**
  * The program's JavaFX: started once beside the AWT tray icon, with the AtlantaFX theme, and the few things every window
- * of it does - right to left, the program's icon, its name in the title.
+ * of it does - its language's direction, the program's icon, its name in the title.
  */
 final class Fx {
 
-    /** JavaFX's own OK and Cancel speak no Arabic: these do. */
-    static final ButtonType OK = new ButtonType(Messages.text("dialog.ok"), ButtonBar.ButtonData.OK_DONE);
-    static final ButtonType CANCEL = new ButtonType(Messages.text("dialog.cancel"), ButtonBar.ButtonData.CANCEL_CLOSE);
+    /** JavaFX's own OK and Cancel speak Windows' language: these speak the settings'. Known by what they do. */
+    static ButtonType ok() {
+        return new ButtonType(Messages.text("dialog.ok"), ButtonBar.ButtonData.OK_DONE);
+    }
+
+    static ButtonType cancel() {
+        return new ButtonType(Messages.text("dialog.cancel"), ButtonBar.ButtonData.CANCEL_CLOSE);
+    }
+
+    /** Whether a dialog was answered with its OK. */
+    static boolean accepted(Optional<ButtonType> answer) {
+        return answer.isPresent() && answer.get().getButtonData() == ButtonBar.ButtonData.OK_DONE;
+    }
 
     private static volatile boolean started;
 
@@ -71,7 +80,7 @@ final class Fx {
 
     /** A message with one OK button, waited for. On the JavaFX thread. */
     static void say(Window owner, Alert.AlertType kind, String text) {
-        Alert alert = new Alert(kind, text, OK);
+        Alert alert = new Alert(kind, text, ok());
         alert.setHeaderText(null);
         dress(alert, owner);
         alert.showAndWait();
@@ -79,17 +88,16 @@ final class Fx {
 
     /** A question with OK and Cancel; true for OK. On the JavaFX thread. */
     static boolean confirm(Window owner, String text) {
-        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, text, OK, CANCEL);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION, text, ok(), cancel());
         alert.setHeaderText(null);
         dress(alert, owner);
-        Optional<ButtonType> chosen = alert.showAndWait();
-        return chosen.isPresent() && chosen.get() == OK;
+        return accepted(alert.showAndWait());
     }
 
     /** The program's name, icon and reading direction on a dialog, owned by {@code owner} when there is one. */
     static void dress(Dialog<?> dialog, Window owner) {
         dialog.setTitle(Messages.text("app.name"));
-        dialog.getDialogPane().setNodeOrientation(NodeOrientation.RIGHT_TO_LEFT);
+        dialog.getDialogPane().setNodeOrientation(Messages.orientation());
         if (owner != null && owner.isShowing()) {
             dialog.initOwner(owner);
         }

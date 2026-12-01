@@ -25,6 +25,8 @@ public class DrawerException extends Exception {
         NO_SERIAL_PORT,
         /** The serial port did not open or did not take the bytes. */
         SERIAL_FAILED,
+        /** The printer did not say whether the drawer is open, or cannot be asked the way it is reached. */
+        NO_STATUS,
         /** Sending through the Windows spooler was asked on another system. */
         NOT_WINDOWS
     }

@@ -4,6 +4,7 @@ import atlantafx.base.theme.Styles;
 import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerException;
 import com.hamza.cashdrawer.core.DrawerKick;
+import com.hamza.cashdrawer.core.DrawerStatus;
 import com.hamza.cashdrawer.core.NetworkConnection;
 import com.hamza.cashdrawer.core.Printers;
 import com.hamza.cashdrawer.core.SerialConnection;
@@ -23,6 +24,8 @@ import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.PasswordField;
 import javafx.scene.control.Separator;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
@@ -35,6 +38,7 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import javafx.util.StringConverter;
 import org.kordamp.ikonli.Ikon;
+import org.kordamp.ikonli.materialdesign2.MaterialDesignA;
 import org.kordamp.ikonli.materialdesign2.MaterialDesignC;
 import org.kordamp.ikonli.materialdesign2.MaterialDesignK;
 import org.kordamp.ikonli.materialdesign2.MaterialDesignP;
@@ -56,6 +60,9 @@ import java.util.function.Function;
 
 /** The one window: where the drawer is, how it is opened, its guards, and the program's version. */
 final class SettingsWindow extends Stage {
+
+    private static final double WIDTH = 640;
+    private static final double HINT_WIDTH = 390;
 
     /** What this computer has to choose from: its printers, its default one, its COM ports. */
     record Machine(List<String> printers, String defaultPrinter, List<String> ports) {
@@ -82,6 +89,17 @@ final class SettingsWindow extends Stage {
     private final ComboBox<Integer> baud = new ComboBox<>();
     private final ComboBox<DrawerKick.Pin> pin = new ComboBox<>();
     private final ComboBox<String> pulse = new ComboBox<>();
+    private final ComboBox<DrawerKick.Language> command = new ComboBox<>();
+    private final TextField commandBytes = new TextField();
+    private final ComboBox<SerialConnection.Opening> serialOpening = new ComboBox<>();
+    private final CheckBox sense = new CheckBox(Messages.text("settings.sense"));
+    private final ComboBox<DrawerStatus.Line> senseOpen = new ComboBox<>();
+    private final TextField senseAlert = new TextField();
+    private final Button senseTry = new Button(Messages.text("settings.sense.try"));
+    private final TextField watchDocuments = new TextField();
+    private final TextField noSaleLimit = new TextField();
+    private final Button changeCashiers = new Button();
+    private final ComboBox<Language> language = new ComboBox<>();
     private final TextField hotkey = new TextField();
     private final CheckBox watch = new CheckBox(Messages.text("settings.watch"));
     private final ComboBox<String> watchPrinter = new ComboBox<>();
@@ -91,17 +109,27 @@ final class SettingsWindow extends Stage {
     private final TextField webPort = new TextField();
     private final Button copyAddress = new Button(Messages.text("settings.web.copy"), Fx.icon(MaterialDesignC.CONTENT_COPY, 16));
     private final Button newToken = new Button(Messages.text("settings.web.token.new"), Fx.icon(MaterialDesignR.REFRESH, 16));
+    private final TabPane tabs = new TabPane();
     private final Button test = new Button(Messages.text("settings.test"), Fx.icon(MaterialDesignC.CASH_REGISTER, 18));
 
     /** The rows each way of connecting shows; the others are hidden. */
     private final List<Node> printerRow = new ArrayList<>();
     private final List<Node> networkRows = new ArrayList<>();
     private final List<Node> serialRows = new ArrayList<>();
+    /** The rows of the bytes a manual names, and of the pin and the pulse, which those bytes already say. */
+    private final List<Node> customRows = new ArrayList<>();
+    private final List<Node> commandRows = new ArrayList<>();
+    private final List<Node> pinRows = new ArrayList<>();
+    private final List<Node> pulseRows = new ArrayList<>();
+    private final List<Node> senseRows = new ArrayList<>();
+    private final Label senseNone = hint("settings.sense.none");
 
     /** The web door's token; made when the door is first ticked, and changed only by its button. */
     private String webToken;
     /** The secret number as the settings keep it; changed by its button, saved with the rest. */
     private String secret;
+    /** The cashiers with a number of their own; changed by their button, saved with the rest. */
+    private List<Cashier> cashiers;
 
     private final DrawerService service;
     private final Consumer<Settings> saved;
@@ -122,22 +150,32 @@ final class SettingsWindow extends Stage {
         pulse.getItems().addAll("50", "100", "200", "400");
         pulse.setEditable(true);
         serialPort.setEditable(true);
-        for (ComboBox<?> box : List.of(type, printer, serialPort, baud, pin, pulse, watchPrinter)) {
+        command.getItems().addAll(DrawerKick.Language.values());
+        command.setConverter(named(value -> Messages.text("settings.command." + value.name())));
+        serialOpening.getItems().addAll(SerialConnection.Opening.values());
+        serialOpening.setConverter(named(value -> Messages.text("settings.serial.opening." + value.name())));
+        senseOpen.getItems().addAll(DrawerStatus.Line.values());
+        senseOpen.setConverter(named(value -> Messages.text("settings.sense.open." + value.name())));
+        language.getItems().addAll(Language.values());
+        language.setConverter(named(value -> Messages.text("settings.language." + value.name())));
+        for (ComboBox<?> box : List.of(type, printer, serialPort, baud, pin, pulse, watchPrinter, command, serialOpening,
+                senseOpen, language)) {
             box.setMaxWidth(Double.MAX_VALUE);
         }
         // What is typed here is Latin: an address, a number, a key's name.
-        for (Node field : List.of(host, port, hotkey, webPort, serialPort, pulse)) {
+        for (Node field : List.of(host, port, hotkey, webPort, serialPort, pulse, commandBytes, senseAlert,
+                noSaleLimit, watchDocuments)) {
             field.setNodeOrientation(NodeOrientation.LEFT_TO_RIGHT);
         }
 
-        VBox first = new VBox(18, drawerSection(), openSection());
-        VBox second = new VBox(18, secretSection(), webSection(), updatesSection(updates));
-        HBox.setHgrow(first, Priority.ALWAYS);
-        HBox.setHgrow(second, Priority.ALWAYS);
-        first.setPrefWidth(420);
-        second.setPrefWidth(380);
-        HBox columns = new HBox(28, first, new Separator(javafx.geometry.Orientation.VERTICAL), second);
-        columns.setPadding(new Insets(20, 22, 10, 22));
+        tabs.getTabs().addAll(
+                tab(MaterialDesignP.PRINTER_POS, "settings.section.drawer", drawerSection()),
+                tab(MaterialDesignK.KEYBOARD_OUTLINE, "settings.section.open", openSection()),
+                tab(MaterialDesignS.SHIELD_LOCK_OUTLINE, "settings.section.secret", secretSection(), senseSection()),
+                tab(MaterialDesignW.WEB, "settings.section.web", webSection()),
+                tab(MaterialDesignU.UPDATE, "settings.section.program", programSection(updates)));
+        tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        tabs.setPrefWidth(WIDTH);
 
         Button save = new Button(Messages.text("settings.save"), Fx.icon(MaterialDesignC.CONTENT_SAVE_OUTLINE, 18));
         save.getStyleClass().add(Styles.ACCENT);
@@ -149,13 +187,18 @@ final class SettingsWindow extends Stage {
         buttons.getButtons().addAll(test, save, cancel);
         buttons.setPadding(new Insets(10, 22, 18, 22));
 
-        VBox root = new VBox(columns, new Separator(), buttons);
-        root.setNodeOrientation(NodeOrientation.RIGHT_TO_LEFT);
+        VBox root = new VBox(tabs, new Separator(), buttons);
+        root.setNodeOrientation(Messages.orientation());
         setScene(new Scene(root));
 
         show(settings, machine);
         type.valueProperty().addListener((property, was, now) -> enableForType());
         watch.selectedProperty().addListener((property, was, now) -> enableForType());
+        command.valueProperty().addListener((property, was, now) -> enableForType());
+        serialOpening.valueProperty().addListener((property, was, now) -> enableForType());
+        sense.selectedProperty().addListener((property, was, now) -> enableForType());
+        changeCashiers.setOnAction(event -> changeCashiers());
+        senseTry.setOnAction(event -> trySense());
         web.selectedProperty().addListener((property, was, now) -> {
             if (now && webToken.isEmpty()) {
                 webToken = LocalHttpServer.newToken();
@@ -187,9 +230,13 @@ final class SettingsWindow extends Stage {
         networkRows.addAll(row(grid, row++, "settings.port", port));
         serialRows.addAll(row(grid, row++, "settings.serial", serialPort));
         serialRows.addAll(row(grid, row++, "settings.baud", baud));
-        row(grid, row++, "settings.pin", pin);
-        row(grid, row, "settings.pulse", pulse);
-        return section(MaterialDesignP.PRINTER_POS, "settings.section.drawer", grid);
+        serialRows.addAll(row(grid, row++, "settings.serial.opening", serialOpening));
+        commandRows.addAll(row(grid, row++, "settings.command", command));
+        customRows.addAll(row(grid, row++, "settings.command.bytes", commandBytes));
+        pinRows.addAll(row(grid, row++, "settings.pin", pin));
+        pulseRows.addAll(row(grid, row, "settings.pulse", pulse));
+        commandBytes.setPromptText("1B 70 00 19 FA");
+        return grid;
     }
 
     private Node openSection() {
@@ -199,13 +246,32 @@ final class SettingsWindow extends Stage {
         grid.add(watch, 0, 2, 2, 1);
         GridPane.setMargin(watch, new Insets(6, 0, 0, 0));
         row(grid, 3, "settings.watch.printer", watchPrinter);
-        return section(MaterialDesignK.KEYBOARD_OUTLINE, "settings.section.open", grid);
+        row(grid, 4, "settings.watch.documents", watchDocuments);
+        grid.add(hint("settings.watch.documents.hint"), 1, 5);
+        return grid;
     }
 
     private Node secretSection() {
         secretState.getStyleClass().add(Styles.TEXT_BOLD);
-        VBox box = new VBox(8, secretState, hint("settings.secret.hint"), changePin);
-        return section(MaterialDesignS.SHIELD_LOCK_OUTLINE, "settings.section.secret", box);
+        GridPane limit = grid();
+        row(limit, 0, "settings.nosale", noSaleLimit);
+        limit.add(hint("settings.nosale.hint"), 1, 1);
+        GridPane.setMargin(noSaleLimit, new Insets(10, 0, 0, 0));
+        return new VBox(8, secretState, hint("settings.secret.hint"), changePin, changeCashiers,
+                hint("settings.cashiers.hint"), limit);
+    }
+
+    private Node senseSection() {
+        GridPane grid = grid();
+        grid.add(sense, 0, 0, 2, 1);
+        senseRows.addAll(row(grid, 1, "settings.sense.open", senseOpen));
+        senseRows.addAll(row(grid, 2, "settings.sense.alert", senseAlert));
+        Label note = hint("settings.sense.hint");
+        VBox trial = new VBox(6, senseTry, note);
+        grid.add(trial, 1, 3);
+        senseRows.add(trial);
+        grid.add(senseNone, 0, 4, 2, 1);
+        return grid;
     }
 
     private Node webSection() {
@@ -214,10 +280,11 @@ final class SettingsWindow extends Stage {
         row(grid, 1, "settings.web.port", webPort);
         HBox buttons = new HBox(8, copyAddress, newToken);
         row(grid, 2, "settings.web.address", buttons);
-        return section(MaterialDesignW.WEB, "settings.section.web", grid);
+        grid.add(hint("settings.web.hint"), 0, 3, 2, 1);
+        return grid;
     }
 
-    private Node updatesSection(Updates updates) {
+    private Node programSection(Updates updates) {
         Label version = new Label(Messages.text("settings.updates.version", updates.version()));
         Button check = new Button(Messages.text("settings.updates.check"), Fx.icon(MaterialDesignU.UPDATE, 16));
         check.setOnAction(event -> updates.check().run());
@@ -225,14 +292,30 @@ final class SettingsWindow extends Stage {
         HBox.setHgrow(space, Priority.ALWAYS);
         HBox line = new HBox(10, version, space, check);
         line.setAlignment(Pos.CENTER_LEFT);
-        return section(MaterialDesignU.UPDATE, "settings.section.updates", line);
+        GridPane grid = grid();
+        row(grid, 0, "settings.language", language);
+        return new VBox(18, grid, line);
     }
 
-    private static Node section(Ikon ikon, String titleKey, Node content) {
-        Label title = new Label(Messages.text(titleKey), Fx.icon(ikon, 20));
-        title.getStyleClass().add(Styles.TITLE_4);
-        title.setGraphicTextGap(8);
-        return new VBox(10, title, content);
+    private static Tab tab(Ikon ikon, String titleKey, Node... content) {
+        VBox box = new VBox(18);
+        for (Node node : content) {
+            if (!box.getChildren().isEmpty()) {
+                box.getChildren().add(new Separator());
+            }
+            box.getChildren().add(node);
+        }
+        box.setPadding(new Insets(20, 22, 18, 22));
+        return new Tab(Messages.text(titleKey), box) {
+            {
+                setGraphic(Fx.icon(ikon, 18));
+            }
+        };
+    }
+
+    /** The tabs, for the pictures of the README. */
+    TabPane tabs() {
+        return tabs;
     }
 
     private static GridPane grid() {
@@ -259,6 +342,10 @@ final class SettingsWindow extends Stage {
         Label hint = new Label(Messages.text(key));
         hint.getStyleClass().addAll(Styles.TEXT_MUTED, Styles.TEXT_SMALL);
         hint.setWrapText(true);
+        // A tab asks its content's height without giving it a width: without one of its own, a hint of two lines is cut.
+        hint.setPrefWidth(HINT_WIDTH);
+        hint.setMaxWidth(Double.MAX_VALUE);
+        hint.setMinHeight(Region.USE_PREF_SIZE);
         return hint;
     }
 
@@ -295,6 +382,16 @@ final class SettingsWindow extends Stage {
         web.setSelected(settings.web().enabled());
         webPort.setText(String.valueOf(settings.web().port()));
         webToken = settings.web().token();
+        command.setValue(drawer.kick().language());
+        commandBytes.setText(drawer.kick().custom());
+        serialOpening.setValue(drawer.serialOpening());
+        sense.setSelected(settings.sense().asks());
+        senseOpen.setValue(settings.sense().open());
+        senseAlert.setText(String.valueOf(settings.sense().alertSeconds()));
+        watchDocuments.setText(settings.watchDocuments());
+        noSaleLimit.setText(settings.noSaleLimit() == 0 ? "" : String.valueOf(settings.noSaleLimit()));
+        cashiers = settings.cashiers();
+        language.setValue(settings.language());
         showPin();
     }
 
@@ -303,6 +400,18 @@ final class SettingsWindow extends Stage {
         shown(printerRow, chosen == DrawerConfig.Type.PRINTER);
         shown(networkRows, chosen == DrawerConfig.Type.NETWORK);
         shown(serialRows, chosen == DrawerConfig.Type.SERIAL);
+        boolean line = chosen == DrawerConfig.Type.SERIAL && serialOpening.getValue() != SerialConnection.Opening.DATA;
+        DrawerKick.Language spoken = command.getValue();
+        // A pulse of a line sends no command; a Star's command has no length, and a manual's bytes say it all.
+        shown(commandRows, !line);
+        shown(customRows, !line && spoken == DrawerKick.Language.CUSTOM);
+        shown(pinRows, !line && spoken != DrawerKick.Language.CUSTOM);
+        shown(pulseRows, line || spoken == DrawerKick.Language.ESC_POS);
+        boolean answers = chosen != DrawerConfig.Type.PRINTER && !line && spoken == DrawerKick.Language.ESC_POS;
+        sense.setDisable(!answers);
+        shown(senseRows, answers && sense.isSelected());
+        shown(List.of(senseNone), !answers);
+        watchDocuments.setDisable(!watch.isSelected());
         watchPrinter.setDisable(!watch.isSelected());
         webPort.setDisable(!web.isSelected());
         copyAddress.setDisable(!web.isSelected());
@@ -338,16 +447,31 @@ final class SettingsWindow extends Stage {
             Fx.say(this, Alert.AlertType.WARNING, Messages.text("tray.hotkey.invalid", key));
             return Optional.empty();
         }
+        if (command.getValue() == DrawerKick.Language.CUSTOM && DrawerKick.bytes(commandBytes.getText()).isEmpty()) {
+            Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.command.invalid", DrawerKick.LONGEST_CUSTOM_BYTES));
+            return Optional.empty();
+        }
+        Optional<Integer> alertSeconds = number(senseAlert.getText(), 0, "settings.sense.alert");
+        if (alertSeconds.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<Integer> limit = number(noSaleLimit.getText(), 0, "settings.nosale");
+        if (limit.isEmpty()) {
+            return Optional.empty();
+        }
         DrawerConfig drawer = new DrawerConfig(type.getValue(),
                 printer.getValue() == null ? "" : printer.getValue(),
                 host.getText(),
                 portNumber.get(),
                 serialPort.getEditor().getText(),
                 baud.getValue() == null ? 0 : baud.getValue(),
-                new DrawerKick(pin.getValue(), pulseMillis.get()));
+                new DrawerKick(pin.getValue(), pulseMillis.get(), command.getValue(), commandBytes.getText()),
+                serialOpening.getValue());
         String watched = watchPrinter.getValue();
         return Optional.of(new Settings(drawer, key, watch.isSelected(), watched == null ? "" : watched,
-                secret, new Settings.Web(web.isSelected(), webPortNumber.get(), webToken)));
+                secret, new Settings.Web(web.isSelected(), webPortNumber.get(), webToken), watchDocuments.getText(),
+                cashiers, limit.get(),
+                new Settings.Sense(sense.isSelected(), senseOpen.getValue(), alertSeconds.get()), language.getValue()));
     }
 
     private Optional<Integer> number(String text, int whenBlank, String labelKey) {
@@ -395,8 +519,52 @@ final class SettingsWindow extends Stage {
         trial.start();
     }
 
+    /**
+     * Asks the printer for the drawer's level, with the drawer as it stands: how the one who sets this up learns which
+     * level an open drawer has. Off the JavaFX thread, as the trial is.
+     */
+    private void trySense() {
+        Optional<Settings> now = read();
+        if (now.isEmpty()) {
+            return;
+        }
+        senseTry.setDisable(true);
+        Thread trial = new Thread(() -> {
+            String said;
+            boolean answered = false;
+            try {
+                DrawerStatus.Line line = now.get().drawer().drawerLine();
+                answered = true;
+                said = Messages.text("settings.sense.said", Messages.text("settings.sense.open." + line.name()));
+            } catch (DrawerException e) {
+                said = Messages.of(e);
+            } catch (RuntimeException e) {
+                said = String.valueOf(e.getMessage());
+            }
+            String text = said;
+            Alert.AlertType kind = answered ? Alert.AlertType.INFORMATION : Alert.AlertType.ERROR;
+            Platform.runLater(() -> {
+                senseTry.setDisable(false);
+                Fx.say(this, kind, text);
+            });
+        }, "cash-drawer-sense-test");
+        trial.setDaemon(true);
+        trial.start();
+    }
+
+    private void changeCashiers() {
+        new CashiersWindow(this, cashiers, secret).ask().ifPresent(left -> {
+            cashiers = left;
+            showPin();
+        });
+    }
+
     private void save() {
         read().ifPresent(settings -> {
+            if (settings.cashiersWithoutOwner()) {
+                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.needed"));
+                return;
+            }
             try {
                 settings.save(AppPaths.settingsFile());
             } catch (AccessDeniedException protectedByWindows) {
@@ -469,10 +637,32 @@ final class SettingsWindow extends Stage {
     private void showPin() {
         secretState.setText(Messages.text(secret.isEmpty() ? "settings.secret.none" : "settings.secret.on"));
         changePin.setText(Messages.text(secret.isEmpty() ? "settings.secret.set" : "settings.secret.change"));
+        changeCashiers.setText(Messages.text("settings.cashiers", cashiers.size()));
+        changeCashiers.setGraphic(Fx.icon(MaterialDesignA.ACCOUNT_MULTIPLE_OUTLINE, 16));
+        // Without the owner's number anyone could open the settings, and the cashiers' numbers with them.
+        changeCashiers.setDisable(secret.isEmpty() && cashiers.isEmpty());
         changePin.setGraphic(Fx.icon(MaterialDesignS.SHIELD_KEY_OUTLINE, 16));
     }
 
-    /** A new secret number typed twice; both left empty removes it. Kept when the settings are saved. */
+    /** Why the owner's number cannot be {@code typed}, or be removed, as a key of the messages; null when it can. */
+    static String pinRefusal(char[] typed, char[] again, List<Cashier> cashiers) {
+        if (!Arrays.equals(typed, again)) {
+            return "settings.secret.differ";
+        }
+        if (typed.length == 0) {
+            // The settings and the report would ask for nothing, and be any cashier's.
+            return cashiers.isEmpty() ? null : "settings.secret.needed";
+        }
+        if (cashiers.stream().anyMatch(cashier -> Pin.matches(cashier.secret(), typed))) {
+            return "cashiers.taken";
+        }
+        return typed.length < Pin.SHORTEST ? "settings.secret.short" : null;
+    }
+
+    /**
+     * A new secret number typed twice; both left empty removes it, where no cashier has one. Kept when the settings are
+     * saved.
+     */
     private void changePin() {
         PasswordField first = new PasswordField();
         PasswordField second = new PasswordField();
@@ -482,11 +672,10 @@ final class SettingsWindow extends Stage {
         asked.getDialogPane().setContent(new VBox(8,
                 new Label(Messages.text("settings.secret.new", Pin.SHORTEST)), first,
                 new Label(Messages.text("settings.secret.again")), second));
-        asked.getDialogPane().getButtonTypes().addAll(Fx.OK, Fx.CANCEL);
+        asked.getDialogPane().getButtonTypes().addAll(Fx.ok(), Fx.cancel());
         Fx.dress(asked, this);
         asked.setTitle(Messages.text("settings.secret"));
-        Optional<ButtonType> chosen = asked.showAndWait();
-        if (chosen.isEmpty() || chosen.get() != Fx.OK) {
+        if (!Fx.accepted(asked.showAndWait())) {
             return;
         }
         char[] typed = first.getText().toCharArray();
@@ -494,14 +683,11 @@ final class SettingsWindow extends Stage {
         first.clear();
         second.clear();
         try {
-            if (!Arrays.equals(typed, again)) {
-                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.differ"));
-            } else if (typed.length == 0) {
-                secret = "";
-            } else if (typed.length < Pin.SHORTEST) {
-                Fx.say(this, Alert.AlertType.WARNING, Messages.text("settings.secret.short", Pin.SHORTEST));
+            String wrong = pinRefusal(typed, again, cashiers);
+            if (wrong != null) {
+                Fx.say(this, Alert.AlertType.WARNING, Messages.text(wrong, Pin.SHORTEST));
             } else {
-                secret = Pin.encode(typed);
+                secret = typed.length == 0 ? "" : Pin.encode(typed);
             }
         } finally {
             Pin.forget(typed);

@@ -7,8 +7,14 @@ import com.hamza.cashdrawer.core.SerialConnection;
 
 import java.io.IOException;
 import java.io.PrintStream;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 
@@ -48,6 +54,8 @@ public final class Main {
                 out.println(AppPaths.directory().toAbsolutePath());
                 yield OK;
             }
+            case "report" -> report(args.length > 1 ? args[1] : null, service, out, err);
+            case "diagnose" -> diagnose(args.length > 1 ? args[1] : null, out, err);
             case "apply-settings" -> applySettings(args, err);
             case "help", "-h", "--help", "/?" -> {
                 usage(out);
@@ -127,6 +135,46 @@ public final class Main {
         }
     }
 
+    /** One day's openings, counted: today's, or those of the day {@code named}, as 2026-11-30. */
+    private static int report(String named, DrawerService service, PrintStream out, PrintStream err) {
+        LocalDate day;
+        try {
+            day = named == null ? LocalDate.now() : LocalDate.parse(named);
+        } catch (DateTimeParseException e) {
+            err.println("Not a day: " + named + ". Write it as 2026-11-30.");
+            return USAGE;
+        }
+        try {
+            out.print(OpenReport.of(service.log().entries(), day).text());
+            return OK;
+        } catch (IOException e) {
+            err.println("The log could not be read: " + e.getMessage());
+            return FAILED;
+        }
+    }
+
+    /** The support report, on the console or - a console shows no Arabic - in the file {@code named}. */
+    private static int diagnose(String named, PrintStream out, PrintStream err) {
+        String report = Diagnosis.report();
+        if (named == null) {
+            out.print(report);
+            return OK;
+        }
+        try {
+            // CREATE_NEW: a report never takes the place of a file that is there.
+            Path file = Path.of(named).toAbsolutePath();
+            Files.writeString(file, "\uFEFF" + report, StandardOpenOption.CREATE_NEW);
+            out.println(file);
+            return OK;
+        } catch (FileAlreadyExistsException e) {
+            err.println("There is already a file " + e.getFile() + ".");
+            return FAILED;
+        } catch (IOException | InvalidPathException e) {
+            err.println("The report was not written: " + e.getMessage());
+            return FAILED;
+        }
+    }
+
     private static int list(List<String> names, PrintStream out) {
         names.forEach(out::println);
         return OK;
@@ -141,6 +189,8 @@ public final class Main {
                   ports            list this computer's serial (COM) ports
                   watch [printer]  show each job added to a printer's queue, opening nothing
                   where            print the folder holding the settings and the log
+                  report [day]     count a day's openings: today's, or 2026-11-30's
+                  diagnose [file]  write a support report, with no secret in it; opens nothing
                 Exit code: 0 opened, 1 failed, 2 unknown command.""");
     }
 }

@@ -1,5 +1,6 @@
 package com.hamza.cashdrawer.app;
 
+import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerException;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -17,6 +18,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Supplier;
 
 /**
  * The door a web point of sale opens the drawer through: a page in the cashier's browser asks
@@ -36,16 +38,24 @@ public final class LocalHttpServer implements AutoCloseable {
     /** What opens the drawer when the door is asked. */
     @FunctionalInterface
     public interface Opener {
-        void open(String reason) throws DrawerException;
+        /** {@code reference} is what the program opens it for - an invoice's number; empty when it did not say. */
+        void open(String reason, String reference) throws DrawerException;
     }
 
     private final HttpServer server;
     private final ExecutorService workers;
     private final byte[] token;
     private final Opener opener;
+    private final Supplier<DrawerConfig.Type> connection;
 
     /** Starts listening on loopback at {@code port}; 0 asks Windows for a free one. Fails when the port is taken. */
     public LocalHttpServer(int port, String token, Opener opener) throws IOException {
+        this(port, token, opener, () -> DrawerConfig.Type.PRINTER);
+    }
+
+    /** As {@link #LocalHttpServer(int, String, Opener)}; {@code connection} is how the drawer is reached, for the page. */
+    public LocalHttpServer(int port, String token, Opener opener, Supplier<DrawerConfig.Type> connection) throws IOException {
+        this.connection = Objects.requireNonNull(connection, "connection");
         if (token == null || token.isBlank()) {
             throw new IllegalArgumentException("The door is not opened without a token");
         }
@@ -95,6 +105,8 @@ public final class LocalHttpServer implements AutoCloseable {
                 answer(exchange, 204, "");
             } else if (!"GET".equals(method) && !"POST".equals(method)) {
                 answer(exchange, 405, "{\"error\":\"METHOD\"}");
+            } else if ("/".equals(path)) {
+                page(exchange);
             } else if ("/status".equals(path)) {
                 answer(exchange, 200, "{\"running\":true}");
             } else if ("/open".equals(path)) {
@@ -116,10 +128,26 @@ public final class LocalHttpServer implements AutoCloseable {
             return;
         }
         try {
-            opener.open(DrawerService.REASON_HTTP);
+            opener.open(DrawerService.REASON_HTTP, query.getOrDefault("reason", query.getOrDefault("ref", "")));
             answer(exchange, 200, "{\"opened\":true}");
         } catch (DrawerException e) {
             answer(exchange, 502, "{\"opened\":false,\"error\":\"" + e.reason().name() + "\"}");
+        }
+    }
+
+    /** The page a person opens in the browser. Unlike the answers, no other site may read it. */
+    private void page(HttpExchange exchange) throws IOException {
+        WebPage page = WebPage.of(port(), connection.get());
+        byte[] body = page.html().getBytes(StandardCharsets.UTF_8);
+        var headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", "text/html; charset=utf-8");
+        headers.set("Content-Security-Policy", page.policy());
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set("Referrer-Policy", "no-referrer");
+        headers.set("Cache-Control", "no-store");
+        exchange.sendResponseHeaders(200, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
         }
     }
 

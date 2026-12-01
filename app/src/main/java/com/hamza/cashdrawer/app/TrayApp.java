@@ -20,12 +20,15 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * The program beside the clock: a menu that opens the drawer, the key that opens it from any window, and the settings.
@@ -63,6 +66,14 @@ final class TrayApp {
         thread.setDaemon(true);
         return thread;
     });
+    /** Follows the drawer after an opening; the one that asks the printer, so that two never ask at once. */
+    private final ExecutorService sensing = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "cash-drawer-sense");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private final DrawerFollower follower = new DrawerFollower(sensing, System::nanoTime, Thread::sleep);
+
     /** Guards the watch, its tries and its generation: the settings, the keeper and the watch's own thread meet here. */
     private final Object watchLock = new Object();
 
@@ -88,6 +99,13 @@ final class TrayApp {
 
     /** Starts the tray program; false when it could not, said in a message. */
     boolean start() {
+        // The language first: what could not start is said in it too.
+        try {
+            settings = Settings.load(AppPaths.settingsFile());
+        } catch (IOException e) {
+            settings = Settings.defaults();
+        }
+        Messages.use(settings.language());
         Fx.start();
         if (!SystemTray.isSupported()) {
             sayAndWait(Messages.text("tray.unsupported"), Alert.AlertType.ERROR);
@@ -99,22 +117,7 @@ final class TrayApp {
         }
         // The installer leaves the settings file empty, so that only an administrator may fill it.
         boolean firstRun = !Files.exists(AppPaths.settingsFile()) || isEmpty(AppPaths.settingsFile());
-        try {
-            settings = Settings.load(AppPaths.settingsFile());
-        } catch (IOException e) {
-            settings = Settings.defaults();
-        }
-
-        PopupMenu menu = new PopupMenu();
-        menu.add(item("tray.open", () -> openByHand(DrawerService.REASON_TRAY, true)));
-        menu.addSeparator();
-        menu.add(item("tray.settings", this::showSettings));
-        menu.add(item("tray.log", this::showLog));
-        menu.add(item("tray.updates", () -> Platform.runLater(() -> updates.checkNow())));
-        menu.addSeparator();
-        menu.add(item("tray.exit", this::exit));
-
-        icon = new TrayIcon(AppIcon.draw(32), Messages.text("app.name"), menu);
+        icon = new TrayIcon(AppIcon.draw(32), Messages.text("app.name"), menu());
         icon.setImageAutoSize(true);
         icon.addActionListener(event -> openByHand(DrawerService.REASON_TRAY, true));
         try {
@@ -127,13 +130,27 @@ final class TrayApp {
         watchPrinter();
         openWebDoor();
         Platform.runLater(() -> updates = UpdatePrompt.create(updater, null)
-                .language("ar")
+                .language(Messages.arabic() ? "ar" : "en")
                 .onExit(this::exit)
                 .start());
         if (firstRun) {
             showSettings();
         }
         return true;
+    }
+
+    /** The icon's menu, in the language of now. */
+    private PopupMenu menu() {
+        PopupMenu menu = new PopupMenu();
+        menu.add(item("tray.open", () -> openByHand(DrawerService.REASON_TRAY, true)));
+        menu.addSeparator();
+        menu.add(item("tray.settings", this::showSettings));
+        menu.add(item("tray.log", this::showLog));
+        menu.add(item("tray.report", this::showReport));
+        menu.add(item("tray.updates", () -> Platform.runLater(() -> updates.checkNow())));
+        menu.addSeparator();
+        menu.add(item("tray.exit", this::exit));
+        return menu;
     }
 
     /** Whether this is the only tray program of this folder: two would each answer the key. */
@@ -151,45 +168,98 @@ final class TrayApp {
     /** An opening a person asked for - the menu, the icon or the key: the secret number first, where one is set. */
     private void openByHand(String reason, boolean sayOpened) {
         Platform.runLater(() -> {
-            if (!settings.hasPin() || pinGiven(reason)) {
-                open(reason, sayOpened);
-            }
+            Settings now = settings;
+            Optional<String> who = now.asksToOpen() ? numberOf(reason, now::whose) : Optional.of("");
+            who.ifPresent(cashier -> open(reason, "", cashier, sayOpened));
         });
     }
 
-    /** Asks for the secret number on the JavaFX thread; false when it was wrong, which is logged, or not given. */
-    private boolean pinGiven(String reason) {
+    /** Whether the owner's secret number was given: a cashier's opens the drawer, never the settings. */
+    private boolean ownersNumberGiven(String reason) {
+        Settings now = settings;
+        return numberOf(reason, typed -> Pin.matches(now.pin(), typed) ? Optional.of("") : Optional.empty()).isPresent();
+    }
+
+    /**
+     * Asks for a secret number on the JavaFX thread and answers whose it is, as {@code whose} knows; nothing when it was
+     * nobody's, which is logged, or not given.
+     */
+    private Optional<String> numberOf(String reason, Function<char[], Optional<String>> whose) {
         if (askingPin) {
-            return false;
+            return Optional.empty();
         }
         askingPin = true;
         try {
             Optional<char[]> typed = new PinPrompt(window != null && window.isShowing() ? window : null).ask();
             if (typed.isEmpty()) {
-                return false;
+                return Optional.empty();
             }
-            boolean right = Pin.matches(settings.pin(), typed.get());
+            Optional<String> who = whose.apply(typed.get());
             Pin.forget(typed.get());
-            if (!right) {
+            if (who.isEmpty()) {
                 service.refusedForPin(reason);
                 Fx.say(null, Alert.AlertType.ERROR, Messages.text("pin.wrong"));
             }
-            return right;
+            return who;
         } finally {
             askingPin = false;
         }
     }
 
-    private void open(String reason, boolean sayOpened) {
+    private void open(String reason, String reference, String cashier, boolean sayOpened) {
         Settings now = settings;
         openings.execute(() -> {
             try {
-                service.open(now.drawer(), reason);
+                service.open(now.drawer(), reason, reference, cashier);
+                followDrawer(now);
                 if (sayOpened) {
                     icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opened"), TrayIcon.MessageType.NONE);
                 }
             } catch (DrawerException e) {
                 icon.displayMessage(Messages.text("app.name"), Messages.of(e), TrayIcon.MessageType.ERROR);
+                return;
+            }
+            if (reason.equals(DrawerService.REASON_HOTKEY) || reason.equals(DrawerService.REASON_TRAY)) {
+                warnOfTooMany(now.noSaleLimit());
+            }
+        });
+    }
+
+    /** Says that today's openings without a sale are more than the owner allows. Off the JavaFX thread: it reads the log. */
+    private void warnOfTooMany(int limit) {
+        if (limit <= 0) {
+            return;
+        }
+        try {
+            int today = OpenReport.of(log.entries(), LocalDate.now()).withoutSale();
+            if (today > limit) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.nosale", today, limit),
+                        TrayIcon.MessageType.WARNING);
+            }
+        } catch (IOException e) {
+            System.err.println("The log could not be counted: " + e.getMessage());
+        }
+    }
+
+    /** After an opening, asks the printer until the drawer is closed, where the settings say so. */
+    private void followDrawer(Settings now) {
+        follower.opened(now.drawer(), now.sense(), now.drawer()::drawerLine, new DrawerSense.Events() {
+            @Override
+            public void closed(long seconds) {
+                service.closed(seconds);
+            }
+
+            @Override
+            public void leftOpen(long seconds) {
+                service.leftOpen(seconds);
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.leftopen", seconds),
+                        TrayIcon.MessageType.WARNING);
+            }
+
+            @Override
+            public void noStatus() {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.nostatus"),
+                        TrayIcon.MessageType.WARNING);
             }
         });
     }
@@ -247,7 +317,7 @@ final class TrayApp {
     private void startWatch(int generation, boolean wasDown) {
         String printer = settings.watchedPrinter();
         try {
-            watcher = PrintWatcher.watch(printer, job -> openForAPrint(),
+            watcher = PrintWatcher.watch(printer, this::openForAPrint,
                     failure -> keeper.execute(() -> watchStopped(generation, printer)));
             watchDown = false;
             watchTries = 0;
@@ -323,7 +393,11 @@ final class TrayApp {
         if (web.serves()) {
             try {
                 // The page waits for the answer, so the drawer is opened on the request's own thread.
-                webDoor = new LocalHttpServer(web.port(), web.token(), reason -> service.open(settings.drawer(), reason));
+                webDoor = new LocalHttpServer(web.port(), web.token(), (reason, reference) -> {
+                    Settings now = settings;
+                    service.open(now.drawer(), reason, reference, "");
+                    followDrawer(now);
+                }, () -> settings.drawer().type());
             } catch (IOException | RuntimeException e) {
                 webDown = true;
                 icon.displayMessage(Messages.text("app.name"), Messages.text("tray.web.failed", web.port()),
@@ -334,13 +408,17 @@ final class TrayApp {
     }
 
     /** One opening for a receipt, though a program may send it as two jobs or three. A sale asks no secret number. */
-    private void openForAPrint() {
+    private void openForAPrint(PrintWatcher.Job job) {
+        // A report printed on the receipts' printer is no sale, and does not make the receipt after it wait.
+        if (!new DocumentFilter(settings.watchDocuments()).accepts(job.document())) {
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastPrintOpening < PRINT_QUIET_MILLIS) {
             return;
         }
         lastPrintOpening = now;
-        open(DrawerService.REASON_PRINT, false);
+        open(DrawerService.REASON_PRINT, job.document(), "", false);
     }
 
     /** The settings, behind the secret number where one is set: they are where it is removed. */
@@ -350,13 +428,16 @@ final class TrayApp {
                 window.toFront();
                 return;
             }
-            if (settings.hasPin() && !pinGiven("settings")) {
+            if (settings.hasPin() && !ownersNumberGiven("settings")) {
                 return;
             }
             window = new SettingsWindow(settings, SettingsWindow.Machine.thisComputer(), service,
                     new SettingsWindow.Updates(installedVersion(), () -> updates.checkNow()),
                     saved -> {
                         settings = saved;
+                        follower.settingsChanged();
+                        Messages.use(saved.language());
+                        icon.setPopupMenu(menu());
                         registerHotkey();
                         watchPrinter();
                         openWebDoor();
@@ -387,9 +468,37 @@ final class TrayApp {
         }
     }
 
+    /**
+     * The day's openings, behind the owner's number where there is one: a cashier who knows how many openings the owner
+     * counts knows how many more there may be.
+     */
+    private void showReport() {
+        Platform.runLater(() -> {
+            Settings now = settings;
+            if (now.hasPin() && !ownersNumberGiven("report")) {
+                return;
+            }
+            Thread reading = new Thread(() -> {
+                try {
+                    List<OpenLog.Entry> entries = log.entries();
+                    Platform.runLater(() -> {
+                        ReportWindow report = new ReportWindow(entries, LocalDate.now(), now.noSaleLimit());
+                        report.show();
+                        report.toFront();
+                    });
+                } catch (IOException e) {
+                    icon.displayMessage(Messages.text("app.name"), String.valueOf(e.getMessage()), TrayIcon.MessageType.ERROR);
+                }
+            }, "cash-drawer-report");
+            reading.setDaemon(true);
+            reading.start();
+        });
+    }
+
     /** Ends the program: from the menu, or once an update's installer waits for it to close. */
     private void exit() {
         keeper.shutdownNow();
+        sensing.shutdownNow();
         if (hotkey != null) {
             hotkey.close();
         }

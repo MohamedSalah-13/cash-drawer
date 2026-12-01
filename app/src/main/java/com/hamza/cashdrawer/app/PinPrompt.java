@@ -28,7 +28,7 @@ final class PinPrompt extends Dialog<ButtonType> {
         VBox content = new VBox(12, heading, field);
         content.setPadding(new Insets(6, 4, 0, 4));
         getDialogPane().setContent(content);
-        getDialogPane().getButtonTypes().addAll(Fx.OK, Fx.CANCEL);
+        getDialogPane().getButtonTypes().addAll(Fx.ok(), Fx.cancel());
         Fx.dress(this, owner);
         setOnShown(event -> Platform.runLater(() -> {
             // Closed again already, or never given a window: nothing to bring forward.
@@ -42,8 +42,7 @@ final class PinPrompt extends Dialog<ButtonType> {
 
     /** The number typed, once OK is pressed; empty when the prompt was closed. The caller wipes it. */
     Optional<char[]> ask() {
-        Optional<ButtonType> chosen = showAndWait();
-        if (chosen.isEmpty() || chosen.get() != Fx.OK) {
+        if (!Fx.accepted(showAndWait())) {
             return Optional.empty();
         }
         return Optional.of(field.getText().toCharArray());

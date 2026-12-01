@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,6 +26,18 @@ import java.util.Optional;
  * the real file in the first place.
  */
 public final class OpenLog {
+
+    /** What became of an opening, as the log's result column says it. */
+    static final String OPENED = "OPENED";
+    static final String FAILED = "FAILED";
+    static final String CLOSED = "CLOSED";
+    static final String LEFT_OPEN = "LEFT_OPEN";
+    /** The detail of an opening refused for its secret number. */
+    static final String WRONG_PIN = "WRONG_PIN";
+
+    /** One line of the log, read back. */
+    record Entry(LocalDateTime time, String reason, String user, String result, String detail) {
+    }
 
     private static final String HEADER = "time,reason,user,result,detail";
     /** The mark that makes Excel read the file as UTF-8. */
@@ -58,10 +71,15 @@ public final class OpenLog {
     }
 
     /** Writes one opening. A log that cannot be written never stops a drawer from opening. */
-    public synchronized void record(String reason, boolean opened, String detail) {
+    public void record(String reason, boolean opened, String detail) {
+        record(reason, "", opened ? OPENED : FAILED, detail);
+    }
+
+    /** As {@link #record(String, boolean, String)}; the line is {@code who}'s, or the Windows user's when that is empty. */
+    synchronized void record(String reason, String who, String result, String detail) {
         String line = String.join(",",
                 DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS)),
-                cell(reason), cell(System.getProperty("user.name", "")), opened ? "OPENED" : "FAILED", cell(detail));
+                cell(reason), cell(who.isEmpty() ? System.getProperty("user.name", "") : who), result, cell(detail));
         try {
             locked(() -> write(List.of(line)));
         } catch (IOException e) {
@@ -100,6 +118,71 @@ public final class OpenLog {
         waiting.forEach(line -> text.append(line).append(System.lineSeparator()));
         Files.writeString(copy, text, StandardCharsets.UTF_8);
         return Optional.of(copy);
+    }
+
+    /** The log's lines, the waiting ones last, without its header; a line of an older or a damaged log as it is. */
+    synchronized List<String> lines() throws IOException {
+        List<String> lines = new ArrayList<>();
+        if (Files.isRegularFile(file)) {
+            // Not readAllLines: one byte that is not UTF-8, from a program that saved the file, would hide every line.
+            new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines().forEach(lines::add);
+        }
+        lines.addAll(waiting());
+        lines.removeIf(line -> line.isBlank() || line.replace(BOM, "").equals(HEADER));
+        return lines;
+    }
+
+    /** The log's lines read back; what is not a line of this program's is left out. */
+    List<Entry> entries() throws IOException {
+        List<Entry> entries = new ArrayList<>();
+        for (String line : lines()) {
+            List<String> cells = cells(line);
+            if (cells.size() < 5) {
+                continue;
+            }
+            try {
+                entries.add(new Entry(LocalDateTime.parse(cells.get(0)), cells.get(1), cells.get(2), cells.get(3), cells.get(4)));
+            } catch (DateTimeParseException notOurs) {
+                // a line somebody typed into a copy, or of another program
+            }
+        }
+        return entries;
+    }
+
+    /** The cells of one line, as {@link #cell} wrote them. */
+    static List<String> cells(String line) {
+        List<String> cells = new ArrayList<>();
+        StringBuilder cell = new StringBuilder();
+        boolean quoted = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (quoted && c == '"' && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+                cell.append('"');
+                i++;
+            } else if (c == '"') {
+                quoted = !quoted;
+            } else if (c == ',' && !quoted) {
+                cells.add(cell.toString());
+                cell.setLength(0);
+            } else {
+                cell.append(c);
+            }
+        }
+        cells.add(cell.toString());
+        return cells;
+    }
+
+    /**
+     * Text from outside - a document's name, a web program's invoice, a cashier's name - fit for a line of the log: no
+     * control characters, none that turn the direction of what follows them, and no longer than {@code longest}.
+     */
+    static String plain(String text, int longest) {
+        if (text == null) {
+            return "";
+        }
+        String clean = text.replaceAll("[\\p{Cc}\\u2028\\u2029\\u202A-\\u202E\\u2066-\\u2069]+", " ").strip();
+        return clean.codePointCount(0, clean.length()) <= longest ? clean
+                : clean.substring(0, clean.offsetByCodePoints(0, longest)).strip();
     }
 
     /** Appends the waiting lines and then {@code lines} to the log; what cannot be appended waits. Holds the lock. */

@@ -97,7 +97,7 @@ public final class SpoolerConnection implements DrawerConnection {
     }
 
     /** The printer's {@code PRINTER_INFO_2}; empty when Windows does not say, which is no reason to refuse. */
-    private static Optional<PRINTER_INFO_2> printerInfo(HANDLE handle) {
+    static Optional<PRINTER_INFO_2> printerInfo(HANDLE handle) {
         try {
             IntByReference needed = new IntByReference();
             Jobs.INSTANCE.GetPrinter(handle, 2, null, 0, needed);
