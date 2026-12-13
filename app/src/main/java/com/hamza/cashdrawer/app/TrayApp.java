@@ -318,12 +318,18 @@ final class TrayApp {
         String printer = settings.watchedPrinter();
         try {
             watcher = PrintWatcher.watch(printer, this::openForAPrint,
+                    () -> keeper.execute(() -> watchBegan(generation, printer)),
                     failure -> keeper.execute(() -> watchStopped(generation, printer)));
-            watchDown = false;
-            watchTries = 0;
-            if (wasDown) {
-                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.back", printer),
-                        TrayIcon.MessageType.INFO);
+            if (watcher.watching()) {
+                watchRuns(printer, wasDown);
+            } else {
+                // No answer from Windows yet, as of a printer shared by a computer that is off. Nothing to try again:
+                // this watch says itself whether it began or was refused.
+                if (!wasDown) {
+                    icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.waiting", printer),
+                            TrayIcon.MessageType.WARNING);
+                }
+                watchDown = true;
             }
         } catch (DrawerException e) {
             if (!wasDown) {
@@ -336,16 +342,41 @@ final class TrayApp {
         showHealth();
     }
 
-    /** The watch ended on its own - the spooler restarted, the printer went: said once, and tried again. */
+    private void watchRuns(String printer, boolean wasDown) {
+        watchDown = false;
+        watchTries = 0;
+        if (wasDown) {
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.back", printer),
+                    TrayIcon.MessageType.INFO);
+        }
+    }
+
+    /** Windows answered at last for a printer it had not answered for in time, and the watch runs. */
+    private void watchBegan(int generation, String printer) {
+        synchronized (watchLock) {
+            if (generation != watchGeneration || !watchDown) {
+                return;
+            }
+            watchRuns(printer, true);
+            showHealth();
+        }
+    }
+
+    /**
+     * The watch ended on its own - the spooler restarted, the printer went - or was refused after a long wait: said
+     * once, unless it was known not to run, and tried again.
+     */
     private void watchStopped(int generation, String printer) {
         synchronized (watchLock) {
             if (generation != watchGeneration) {
                 return;
             }
             watcher = null;
+            if (!watchDown) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.lost", printer),
+                        TrayIcon.MessageType.WARNING);
+            }
             watchDown = true;
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.lost", printer),
-                    TrayIcon.MessageType.WARNING);
             showHealth();
             retryWatch(generation);
         }
