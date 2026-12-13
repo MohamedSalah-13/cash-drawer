@@ -56,8 +56,9 @@ The command is ESC/POS (`ESC p`), Star line mode (`BEL`, `SUB`), or the bytes a 
   "سجل الفتح" in the tray menu opens a copy made at that moment, so Excel never holds the log itself; an opening made
   while someone has the log open in Excel waits beside it and is written in order once Excel lets go.
 - Each line carries what it was for: the print's document name, the web program's `reason`, or the text after `open`.
-- The day's report (tray menu, or `report`) counts openings with and without a sale, and who opened by hand. A limit of
-  openings without a sale a day warns when it is passed.
+- The day's report (tray menu, or `report`) counts openings with and without a sale, who opened by hand, and how many
+  openings by the web address or the `open` command gave no invoice number. A limit of openings without a sale a day
+  warns when it is passed; it counts openings by hand only, since the other ways are another program's.
 - Each cashier may have a secret number of their own, and the log names whoever opened by hand.
 - With a network printer or a COM port that answers (ESC/POS `DLE EOT`), the log says when the drawer was closed, and a
   warning is shown when it is left open.

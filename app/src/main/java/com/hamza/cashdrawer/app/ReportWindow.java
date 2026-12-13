@@ -52,6 +52,7 @@ final class ReportWindow extends Stage {
         row("report.print", report.print(), false, false);
         row("report.http", report.http(), false, false);
         row("report.command", report.command(), false, false);
+        row("report.unnumbered", report.unnumbered(), false, false);
         row("report.nosale", report.withoutSale(), true, limit > 0 && report.withoutSale() > limit);
         row("report.hotkey", report.hotkey(), false, false);
         row("report.tray", report.tray(), false, false);

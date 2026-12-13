@@ -125,7 +125,40 @@ class AppTest {
         }
         List<String> lines = Files.readAllLines(AppPaths.logFile(), StandardCharsets.UTF_8);
         assertEquals(2, lines.size());
-        assertTrue(lines.get(1).contains("\"sale, no receipt\"") && lines.get(1).contains(",OPENED,"), lines.get(1));
+        assertTrue(lines.get(1).contains(",command,") && lines.get(1).endsWith(",OPENED,\"sale, no receipt\""), lines.get(1));
+    }
+
+    @Test
+    void theTextAfterOpenNeverSaysHowTheDrawerWasOpened() throws Exception {
+        System.setProperty(AppPaths.DIRECTORY_PROPERTY, folder.toString());
+        List<String> texts = List.of("print", "http", "hotkey", "tray", "test", "drawer", "INV\u202E-1\t2", "x".repeat(500));
+        OpenLog log = new OpenLog(AppPaths.logFile());
+        try (ServerSocket printer = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                while (true) {
+                    try (Socket socket = printer.accept(); InputStream in = socket.getInputStream()) {
+                        in.readAllBytes();
+                    } catch (Exception closed) {
+                        return;
+                    }
+                }
+            });
+            new Settings(new DrawerConfig(DrawerConfig.Type.NETWORK, "", "127.0.0.1", printer.getLocalPort(), "", 0,
+                    DrawerKick.standard()), "").save(AppPaths.settingsFile());
+            for (String text : texts) {
+                assertEquals(Main.OK, Main.run(new String[]{"open", text}, new DrawerService(log), quiet(), quiet()));
+            }
+            assertEquals(Main.OK, Main.run(new String[]{"open"}, new DrawerService(log), quiet(), quiet()));
+        }
+        List<OpenLog.Entry> entries = log.entries();
+        assertTrue(entries.stream().allMatch(entry -> entry.reason().equals(DrawerService.REASON_COMMAND)), entries.toString());
+        assertEquals(List.of("print", "http", "hotkey", "tray", "test", "drawer", "INV -1 2",
+                "x".repeat(DrawerService.LONGEST_REFERENCE), ""), entries.stream().map(OpenLog.Entry::detail).toList());
+
+        OpenReport report = OpenReport.of(entries, entries.getFirst().time().toLocalDate());
+        assertEquals(entries.size(), report.command(), report.text());
+        assertEquals(report.command(), report.opened(), "none passes for a print, a web program's or one by hand");
+        assertEquals(1, report.unnumbered());
     }
 
     @Test
