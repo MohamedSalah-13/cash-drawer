@@ -105,6 +105,29 @@ class OpenLogTest {
     }
 
     @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aLineLeftWithoutTheLogsLockIsNotEmptiedWithTheLinesMoved() throws Exception {
+        Path csv = folder.resolve("openings.csv");
+        OpenLog tray = new OpenLog(csv);
+        OpenLog command = new OpenLog(csv, 100);
+        tray.record("first", true, "");
+        WinNT.HANDLE excel = holdLikeExcel(csv);
+        try {
+            tray.record("waiting", true, "");
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(excel);
+        }
+
+        // The tray takes longer to move the waiting line than the command waits for the log's lock.
+        tray.beforeEmptying(() -> command.record("meanwhile", true, ""));
+        tray.flush();
+        assertEquals(List.of("first", "waiting"), reasons(csv));
+        assertEquals(new OpenLog.Backlog(0, 1, 0), command.backlog(), "in no file, which the command says");
+        command.flush();
+        assertEquals(List.of("first", "waiting", "meanwhile"), reasons(csv));
+    }
+
+    @Test
     void aWaitingFileThatIsNotUtf8StopsNoLine() throws Exception {
         OpenLog log = new OpenLog(folder.resolve("openings.csv"));
         log.record("first", true, "");
