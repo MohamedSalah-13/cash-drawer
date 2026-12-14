@@ -200,9 +200,25 @@ final class TrayApp {
     /** An opening a person asked for - the menu, the icon or the key: the secret number first, where one is set. */
     private void openByHand(String reason, boolean sayOpened) {
         Platform.runLater(() -> {
-            Settings now = settings;
-            Optional<String> who = now.asksToOpen() ? numberOf(reason, now::whose) : Optional.of("");
-            who.ifPresent(cashier -> open(reason, "", cashier, sayOpened));
+            // A cashier who presses again while the printer is slow asks for one opening, not one more each time -
+            // looked at before the secret number is asked for, or a second prompt would ask for a second opening.
+            if (!byHandWaiting.compareAndSet(false, true)) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opening"), TrayIcon.MessageType.INFO);
+                return;
+            }
+            boolean handedOn = false;
+            try {
+                Settings now = settings;
+                Optional<String> who = now.asksToOpen() ? numberOf(reason, now::whose) : Optional.of("");
+                if (who.isPresent()) {
+                    open(reason, "", who.get(), sayOpened);
+                    handedOn = true;
+                }
+            } finally {
+                if (!handedOn) {
+                    byHandWaiting.set(false);
+                }
+            }
         });
     }
 
@@ -241,12 +257,8 @@ final class TrayApp {
 
     private void open(String reason, String reference, String cashier, boolean sayOpened) {
         Settings now = settings;
+        // An opening by hand holds byHandWaiting from before its secret number until it is done.
         boolean byHand = reason.equals(DrawerService.REASON_HOTKEY) || reason.equals(DrawerService.REASON_TRAY);
-        // A cashier who presses again while the printer is slow asks for one opening, not one more each time.
-        if (byHand && !byHandWaiting.compareAndSet(false, true)) {
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opening"), TrayIcon.MessageType.INFO);
-            return;
-        }
         long asked = System.nanoTime();
         openings.execute(() -> {
             try {

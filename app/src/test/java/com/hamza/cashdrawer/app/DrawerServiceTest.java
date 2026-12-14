@@ -1,12 +1,16 @@
 package com.hamza.cashdrawer.app;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.hamza.cashdrawer.core.DrawerConfig;
 import com.hamza.cashdrawer.core.DrawerException;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.List;
+import java.util.Queue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -99,6 +103,21 @@ class DrawerServiceTest {
         }
         assertEquals(OpenLog.FAILED, log.entries().getFirst().result());
         assertTrue(log.entries().getFirst().detail().startsWith("INV-9 - BUSY"), log.entries().getFirst().detail());
+    }
+
+    @Test
+    void aRequestThatRanLateAfterLookingAtTheClockIsRefusedWithTheTurnLeftFree() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"));
+        // In time when it looked, then its thread ran late: past the five seconds when it had the turn.
+        Queue<Long> clock = new ArrayDeque<>(List.of(TimeUnit.MILLISECONDS.toNanos(DrawerService.LATEST_MILLIS - 100),
+                TimeUnit.MILLISECONDS.toNanos(DrawerService.LATEST_MILLIS + 900)));
+        DrawerService service = new DrawerService(log, () -> clock.size() > 1 ? clock.poll() : clock.peek());
+
+        DrawerException refused = assertThrows(DrawerException.class,
+                () -> service.open(DrawerConfig.unset(), DrawerService.REASON_HTTP, "", "", 0));
+
+        assertEquals(DrawerException.Reason.BUSY, refused.reason());
+        assertFalse(service.turn.isLocked(), "the turn is left free");
     }
 
     @Test

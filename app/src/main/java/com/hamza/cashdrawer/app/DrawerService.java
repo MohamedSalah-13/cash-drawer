@@ -75,12 +75,18 @@ public final class DrawerService {
      */
     public void open(DrawerConfig drawer, String reason, String reference, String cashier, long askedNanos)
             throws DrawerException {
-        long left = askedNanos + TimeUnit.MILLISECONDS.toNanos(LATEST_MILLIS) - nanos.getAsLong();
+        long deadline = askedNanos + TimeUnit.MILLISECONDS.toNanos(LATEST_MILLIS);
+        long left = deadline - nanos.getAsLong();
         boolean ours = false;
         try {
             ours = left > 0 && turn.tryLock(left, TimeUnit.NANOSECONDS);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+        // The thread may have run late since it looked at the clock, or woken late once the turn was free.
+        if (ours && deadline - nanos.getAsLong() <= 0) {
+            turn.unlock();
+            ours = false;
         }
         if (!ours) {
             long waited = TimeUnit.NANOSECONDS.toSeconds(nanos.getAsLong() - askedNanos);
