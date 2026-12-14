@@ -81,8 +81,11 @@ final class TrayApp {
     private TrayIcon icon;
     private GlobalHotkey hotkey;
     private PrintWatcher watcher;
-    /** Counts the watches the settings asked for; a try or an end of an older one is ignored. */
-    private int watchGeneration;
+    /**
+     * Counts the watches the settings asked for; a try or an end of an older one is ignored, and its jobs open nothing.
+     * Written with the watch's lock held.
+     */
+    private volatile int watchGeneration;
     private int watchTries;
     private ScheduledFuture<?> watchRetry;
     /** What has stopped, for the tray's icon and its tooltip. */
@@ -313,39 +316,99 @@ final class TrayApp {
         }
     }
 
-    /** One try at the watch; a refusal is said the first time and tried again later. Holds the watch's lock. */
+    /**
+     * One try at the watch; a refusal is said the first time and tried again later. Windows may take ten seconds to
+     * answer: the keeper's tries wait without the watch's lock, so that a save meanwhile is not held, and a try the
+     * settings overtook is dropped.
+     */
     private void startWatch(int generation, boolean wasDown) {
         String printer = settings.watchedPrinter();
+        PrintWatcher started = null;
+        DrawerException refused = null;
         try {
-            watcher = PrintWatcher.watch(printer, this::openForAPrint,
+            started = PrintWatcher.watch(printer, job -> {
+                        // A watch the settings replaced may still run a moment: it opens nothing.
+                        if (generation == watchGeneration) {
+                            openForAPrint(job);
+                        }
+                    },
+                    () -> keeper.execute(() -> watchBegan(generation, printer)),
                     failure -> keeper.execute(() -> watchStopped(generation, printer)));
-            watchDown = false;
-            watchTries = 0;
-            if (wasDown) {
-                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.back", printer),
-                        TrayIcon.MessageType.INFO);
-            }
         } catch (DrawerException e) {
+            refused = e;
+        }
+        synchronized (watchLock) {
+            if (generation == watchGeneration) {
+                tried(generation, printer, wasDown, started, refused);
+                return;
+            }
+        }
+        if (started != null) {
+            started.close();
+        }
+    }
+
+    /** What a try of the watch the settings still ask for came to. Holds the watch's lock. */
+    private void tried(int generation, String printer, boolean wasDown, PrintWatcher started, DrawerException refused) {
+        if (refused != null) {
             if (!wasDown) {
-                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.failed", printer, Messages.of(e)),
-                        TrayIcon.MessageType.WARNING);
+                icon.displayMessage(Messages.text("app.name"),
+                        Messages.text("tray.watch.failed", printer, Messages.of(refused)), TrayIcon.MessageType.WARNING);
             }
             watchDown = true;
             retryWatch(generation);
+        } else {
+            watcher = started;
+            if (started.watching()) {
+                watchRuns(printer, wasDown);
+            } else {
+                // No answer from Windows yet, as of a printer shared by a computer that is off. Nothing to try again:
+                // this watch says itself whether it began or was refused.
+                if (!wasDown) {
+                    icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.waiting", printer),
+                            TrayIcon.MessageType.WARNING);
+                }
+                watchDown = true;
+            }
         }
         showHealth();
     }
 
-    /** The watch ended on its own - the spooler restarted, the printer went: said once, and tried again. */
+    private void watchRuns(String printer, boolean wasDown) {
+        watchDown = false;
+        watchTries = 0;
+        if (wasDown) {
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.back", printer),
+                    TrayIcon.MessageType.INFO);
+        }
+    }
+
+    /** Windows answered at last for a printer it had not answered for in time, and the watch runs. */
+    private void watchBegan(int generation, String printer) {
+        synchronized (watchLock) {
+            if (generation != watchGeneration || !watchDown) {
+                return;
+            }
+            watchRuns(printer, true);
+            showHealth();
+        }
+    }
+
+    /**
+     * The watch ended on its own - the spooler restarted, the printer went - or was refused after a long wait: said
+     * once, unless it was known not to run, and tried again.
+     */
     private void watchStopped(int generation, String printer) {
         synchronized (watchLock) {
             if (generation != watchGeneration) {
                 return;
             }
             watcher = null;
+            if (!watchDown) {
+                icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.lost", printer),
+                        TrayIcon.MessageType.WARNING);
+            }
             watchDown = true;
-            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.watch.lost", printer),
-                    TrayIcon.MessageType.WARNING);
             showHealth();
             retryWatch(generation);
         }
@@ -355,11 +418,12 @@ final class TrayApp {
         long seconds = WATCH_RETRY_SECONDS[Math.min(watchTries++, WATCH_RETRY_SECONDS.length - 1)];
         watchRetry = keeper.schedule(() -> {
             synchronized (watchLock) {
-                if (generation == watchGeneration) {
-                    watchRetry = null;
-                    startWatch(generation, true);
+                if (generation != watchGeneration) {
+                    return;
                 }
+                watchRetry = null;
             }
+            startWatch(generation, true);
         }, seconds, TimeUnit.SECONDS);
     }
 

@@ -17,6 +17,9 @@ import java.time.LocalTime;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * With no argument, the program beside the clock. With one, a command that does its work and ends - which is how another
@@ -92,8 +95,8 @@ public final class Main {
     }
 
     /**
-     * Says each job added to a printer's queue until the process is stopped, and opens nothing: how a technician sees
-     * whether an accounting program's receipts reach the queue this program would watch.
+     * Says each job added to a printer's queue until the process is stopped or the watch ends, and opens nothing: how a
+     * technician sees whether an accounting program's receipts reach the queue this program would watch.
      */
     private static int watch(String named, PrintStream out, PrintStream err) {
         String printer = named;
@@ -106,12 +109,29 @@ public final class Main {
                 return FAILED;
             }
         }
+        String watching = "Watching " + printer.strip() + ". Print something to it; Ctrl+C stops.";
+        BlockingQueue<DrawerException> ended = new ArrayBlockingQueue<>(1);
+        // Windows may answer just as the watch is returned: "Watching" is said once, and after "not answered" if both.
+        AtomicBoolean said = new AtomicBoolean();
+        Runnable began = () -> {
+            synchronized (said) {
+                if (said.compareAndSet(false, true)) {
+                    out.println(watching);
+                }
+            }
+        };
         try (PrintWatcher watcher = PrintWatcher.watch(printer,
                 job -> out.println(LocalTime.now().truncatedTo(ChronoUnit.SECONDS) + "  job " + job.id() + "  "
-                        + job.document()))) {
-            out.println("Watching " + watcher.printer() + ". Print something to it; Ctrl+C stops.");
-            Thread.currentThread().join();
-            return OK;
+                        + job.document()),
+                began, ended::offer)) {
+            synchronized (said) {
+                if (watcher.watching()) {
+                    began.run();
+                } else if (!said.get()) {
+                    out.println("Windows has not answered for " + watcher.printer() + " yet. Waiting; Ctrl+C stops.");
+                }
+            }
+            throw ended.take();
         } catch (DrawerException e) {
             err.println("The printer is not watched: " + e.getMessage());
             return FAILED;
