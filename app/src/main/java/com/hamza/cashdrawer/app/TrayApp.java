@@ -17,6 +17,8 @@ import java.awt.TrayIcon;
 import java.io.IOException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -42,6 +44,8 @@ final class TrayApp {
     private static final long PRINT_QUIET_MILLIS = 2000;
     /** How often what waits for the log is written, as Excel may have let it go meanwhile. */
     private static final long LOG_SECONDS = 30;
+    /** How often settings that could not be read are read again. */
+    private static final long SETTINGS_SECONDS = 30;
     /** How long to wait before each new try at a watch that would not start or that stopped; the last repeats. */
     private static final long[] WATCH_RETRY_SECONDS = {5, 15, 30, 60};
     /** The name the update window and its folder carry. */
@@ -95,6 +99,12 @@ final class TrayApp {
     private volatile boolean watchDown;
     private volatile boolean hotkeyDown;
     private volatile boolean webDown;
+    /**
+     * Why the settings could not be read, while they could not. The program runs on the defaults meanwhile, which open
+     * nothing, and keeps its settings window shut: saving from it would put the defaults in place of the settings.
+     */
+    private volatile String settingsUnread;
+    private volatile ScheduledFuture<?> settingsRetry;
     /** The log's lines written again that the tray has said. */
     private final AtomicInteger restoredSaid = new AtomicInteger();
     private final Object healthLock = new Object();
@@ -113,6 +123,7 @@ final class TrayApp {
             settings = Settings.load(AppPaths.settingsFile());
         } catch (IOException e) {
             settings = Settings.defaults();
+            settingsUnread = reason(e);
         }
         Messages.use(settings.language());
         Fx.start();
@@ -142,6 +153,11 @@ final class TrayApp {
         keeper.scheduleWithFixedDelay(this::keepLog, 0, LOG_SECONDS, TimeUnit.SECONDS);
         // Lines only this process holds go to a file before it ends: from the menu, for an update, or with Windows.
         Runtime.getRuntime().addShutdownHook(new Thread(log::flush, "cash-drawer-log"));
+        if (settingsUnread != null) {
+            icon.displayMessage(Messages.text("app.name"), unreadSettings(), TrayIcon.MessageType.ERROR);
+            settingsRetry = keeper.scheduleWithFixedDelay(this::rereadSettings, SETTINGS_SECONDS, SETTINGS_SECONDS,
+                    TimeUnit.SECONDS);
+        }
         Platform.runLater(() -> updates = UpdatePrompt.create(updater, null)
                 .language(Messages.arabic() ? "ar" : "en")
                 .onExit(this::exit)
@@ -230,7 +246,9 @@ final class TrayApp {
                     icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opened"), TrayIcon.MessageType.NONE);
                 }
             } catch (DrawerException e) {
-                icon.displayMessage(Messages.text("app.name"), Messages.of(e), TrayIcon.MessageType.ERROR);
+                // Without its settings the drawer has no printer: that is not what to look into.
+                icon.displayMessage(Messages.text("app.name"), settingsUnread != null ? unreadSettings() : Messages.of(e),
+                        TrayIcon.MessageType.ERROR);
                 return;
             } finally {
                 sayLog();
@@ -463,11 +481,14 @@ final class TrayApp {
         if (webDown) {
             tip.append('\n').append(Messages.text("tray.problem.web"));
         }
+        if (settingsUnread != null) {
+            tip.append('\n').append(Messages.text("tray.problem.settings"));
+        }
         OpenLog.Backlog backlog = log.backlog();
         if (backlog.behind()) {
             tip.append('\n').append(Messages.text("tray.problem.log", backlog.waiting() + backlog.unwritten()));
         }
-        boolean down = watchDown || hotkeyDown || webDown || backlog.behind();
+        boolean down = watchDown || hotkeyDown || webDown || settingsUnread != null || backlog.behind();
         icon.setImage(down ? AppIcon.drawWarning(32) : AppIcon.draw(32));
         icon.setToolTip(tip.toString());
     }
@@ -543,23 +564,67 @@ final class TrayApp {
                 window.toFront();
                 return;
             }
+            if (settingsUnread != null) {
+                Fx.say(null, Alert.AlertType.ERROR, unreadSettings());
+                return;
+            }
             if (settings.hasPin() && !ownersNumberGiven("settings")) {
                 return;
             }
             window = new SettingsWindow(settings, SettingsWindow.Machine.thisComputer(), service,
                     new SettingsWindow.Updates(installedVersion(), () -> updates.checkNow()),
-                    saved -> {
-                        settings = saved;
-                        follower.settingsChanged();
-                        Messages.use(saved.language());
-                        icon.setPopupMenu(menu());
-                        registerHotkey();
-                        watchPrinter();
-                        openWebDoor();
-                    });
+                    this::follow);
             window.show();
             window.toFront();
         });
+    }
+
+    /** Runs as {@code now} says from here on: its language, menu, key, print watch and web door. */
+    private void follow(Settings now) {
+        settings = now;
+        follower.settingsChanged();
+        Messages.use(now.language());
+        icon.setPopupMenu(menu());
+        registerHotkey();
+        watchPrinter();
+        openWebDoor();
+    }
+
+    /** Reads the settings that could not be read, again; once they can, the program follows them. On the keeper. */
+    private void rereadSettings() {
+        Settings read;
+        try {
+            read = Settings.load(AppPaths.settingsFile());
+        } catch (IOException e) {
+            settingsUnread = reason(e);
+            return;
+        } catch (RuntimeException e) {
+            // Tried again next time: a task that throws is never run again.
+            return;
+        }
+        settingsRetry.cancel(false);
+        Platform.runLater(() -> {
+            settingsUnread = null;
+            follow(read);
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.settings.read"),
+                    TrayIcon.MessageType.INFO);
+        });
+    }
+
+    /** What to say while the settings could not be read: which file, and why. */
+    private String unreadSettings() {
+        return Messages.text("tray.settings.unread", AppPaths.settingsFile(), settingsUnread);
+    }
+
+    /** Why a file could not be read, without its name: the message says that. */
+    private static String reason(IOException e) {
+        if (e instanceof AccessDeniedException) {
+            return "access denied";
+        }
+        if (e instanceof FileSystemException failed && failed.getReason() != null) {
+            return failed.getReason();
+        }
+        return e.getMessage();
     }
 
     private String installedVersion() {

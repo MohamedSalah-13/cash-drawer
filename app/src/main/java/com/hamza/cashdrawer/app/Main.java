@@ -157,7 +157,13 @@ public final class Main {
             return USAGE;
         }
         try {
-            Settings.load(Path.of(args[1])).save(AppPaths.settingsFile());
+            Path written = Path.of(args[1]);
+            // Read as none, it would save the defaults over this computer's settings.
+            if (!Files.isRegularFile(written) || Files.size(written) == 0) {
+                err.println("The settings were not saved: there are none in " + written);
+                return FAILED;
+            }
+            Settings.load(written).save(AppPaths.settingsFile());
             return OK;
         } catch (IOException | RuntimeException e) {
             err.println("The settings were not saved: " + e.getMessage());
