@@ -38,9 +38,16 @@ public final class LocalHttpServer implements AutoCloseable {
     /** What opens the drawer when the door is asked. */
     @FunctionalInterface
     public interface Opener {
-        /** {@code reference} is what the program opens it for - an invoice's number; empty when it did not say. */
-        void open(String reason, String reference) throws DrawerException;
+        /**
+         * {@code reference} is what the program opens it for - an invoice's number; empty when it did not say.
+         * {@code askedNanos} is when the request arrived, as {@link System#nanoTime()} counts: it may have waited for a
+         * worker since.
+         */
+        void open(String reason, String reference, long askedNanos) throws DrawerException;
     }
+
+    /** When the request a worker handles arrived. */
+    private static final ThreadLocal<Long> ARRIVED = new ThreadLocal<>();
 
     private final HttpServer server;
     private final ExecutorService workers;
@@ -67,7 +74,18 @@ public final class LocalHttpServer implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        server.setExecutor(workers);
+        // Each request is timed as it arrives, not when a worker is free for it.
+        server.setExecutor(request -> {
+            long arrived = System.nanoTime();
+            workers.execute(() -> {
+                ARRIVED.set(arrived);
+                try {
+                    request.run();
+                } finally {
+                    ARRIVED.remove();
+                }
+            });
+        });
         server.createContext("/", this::handle);
         server.start();
     }
@@ -129,7 +147,9 @@ public final class LocalHttpServer implements AutoCloseable {
         }
         try {
             String reference = query.getOrDefault("reason", "");
-            opener.open(DrawerService.REASON_HTTP, reference.isBlank() ? query.getOrDefault("ref", "") : reference);
+            Long arrived = ARRIVED.get();
+            opener.open(DrawerService.REASON_HTTP, reference.isBlank() ? query.getOrDefault("ref", "") : reference,
+                    arrived == null ? System.nanoTime() : arrived);
             answer(exchange, 200, "{\"opened\":true}");
         } catch (DrawerException e) {
             answer(exchange, 502, "{\"opened\":false,\"error\":\"" + e.reason().name() + "\"}");

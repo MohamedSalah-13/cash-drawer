@@ -28,7 +28,12 @@ public class DrawerException extends Exception {
         /** The printer did not say whether the drawer is open, or cannot be asked the way it is reached. */
         NO_STATUS,
         /** Sending through the Windows spooler was asked on another system. */
-        NOT_WINDOWS
+        NOT_WINDOWS,
+        /**
+         * Not tried: an opening asked for earlier was still being tried, longer than a request waits for its turn.
+         * Opened that late, the drawer would surprise whoever asked.
+         */
+        BUSY
     }
 
     private final Reason reason;

@@ -495,10 +495,11 @@ final class SettingsWindow extends Stage {
             return;
         }
         test.setDisable(true);
+        long asked = System.nanoTime();
         Thread trial = new Thread(() -> {
             String failure;
             try {
-                service.open(now.get().drawer(), DrawerService.REASON_TEST);
+                service.open(now.get().drawer(), DrawerService.REASON_TEST, "", "", asked);
                 failure = null;
             } catch (DrawerException e) {
                 failure = Messages.of(e);
