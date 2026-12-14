@@ -272,7 +272,13 @@ The token is also accepted in the `X-Drawer-Token` header. A wrong token answers
 An opening through a printer installed in Windows is answered once the printer has taken the command. A printer
 that does not take it - off, out of paper, paused - is answered within six seconds with
 `502 {"opened":false,"error":"PRINTER_NOT_READY"}`, and the command is taken out of the printer's queue, so the drawer
-does not open later on its own when the printer comes back.
+does not open later on its own when the printer comes back. Six seconds when the command is first in the printer's
+queue: behind a receipt the printer has not printed, it waits up to 30.
+
+The tray program opens the drawer one request at a time, whichever way it was asked for. A request that waits more than five
+seconds for an earlier one is not tried, and is answered `502 {"opened":false,"error":"BUSY"}`: opened that late, the
+drawer would surprise whoever asked. It is logged as a failed opening. A cashier who presses the key again while an
+opening is being tried is told so, and asks for no second one.
 
 ```js
 const r = await fetch("http://127.0.0.1:17354/open?token=...", { method: "POST" });

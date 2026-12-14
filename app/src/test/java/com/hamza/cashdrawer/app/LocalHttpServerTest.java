@@ -20,7 +20,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -36,18 +40,20 @@ class LocalHttpServerTest {
 
     private final List<String> opened = new ArrayList<>();
     private final List<String> references = new ArrayList<>();
+    private final List<Long> asked = new ArrayList<>();
     private DrawerException refusal;
     private LocalHttpServer door;
     private final HttpClient client = HttpClient.newHttpClient();
 
     @BeforeEach
     void openTheDoor() throws Exception {
-        door = new LocalHttpServer(0, TOKEN, (reason, reference) -> {
+        door = new LocalHttpServer(0, TOKEN, (reason, reference, at) -> {
             if (refusal != null) {
                 throw refusal;
             }
             opened.add(reason);
             references.add(reference);
+            asked.add(at);
         }, () -> DrawerConfig.Type.NETWORK);
     }
 
@@ -58,10 +64,45 @@ class LocalHttpServerTest {
 
     @Test
     void theAddressTheSettingsCopyOpensTheDrawer() throws Exception {
+        long before = System.nanoTime();
         HttpResponse<String> answer = get(LocalHttpServer.openAddress(door.port(), TOKEN));
+        long after = System.nanoTime();
         assertEquals(200, answer.statusCode());
         assertEquals("{\"opened\":true}", answer.body());
         assertEquals(List.of(DrawerService.REASON_HTTP), opened);
+        assertTrue(asked.getFirst() - before >= 0 && after - asked.getFirst() >= 0, "asked as the request arrived");
+    }
+
+    @Test
+    void aRequestIsTimedAsItArrivesNotWhenAWorkerIsFreeForIt() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        List<Long> times = Collections.synchronizedList(new ArrayList<>());
+        try (LocalHttpServer slow = new LocalHttpServer(0, TOKEN, (reason, reference, at) -> {
+            times.add(at);
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        })) {
+            List<CompletableFuture<HttpResponse<String>>> answers = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                answers.add(client.sendAsync(HttpRequest.newBuilder(URI.create(LocalHttpServer.openAddress(slow.port(), TOKEN)))
+                        .GET().build(), HttpResponse.BodyHandlers.ofString()));
+            }
+            // Both workers are opening; the third request waits for one.
+            while (times.size() < 2) {
+                Thread.sleep(10);
+            }
+            Thread.sleep(300);
+            long released = System.nanoTime();
+            release.countDown();
+            for (CompletableFuture<HttpResponse<String>> answer : answers) {
+                assertEquals(200, answer.get(10, TimeUnit.SECONDS).statusCode());
+            }
+            long waited = TimeUnit.NANOSECONDS.toMillis(released - times.get(2));
+            assertTrue(waited >= 250, "the third was timed " + waited + " ms before the workers were free");
+        }
     }
 
     @Test
@@ -178,8 +219,8 @@ class LocalHttpServerTest {
 
     @Test
     void aDoorIsNotOpenedWithoutATokenAndATakenPortIsRefused() {
-        assertThrows(IllegalArgumentException.class, () -> new LocalHttpServer(0, " ", (reason, reference) -> { }));
-        assertThrows(IOException.class, () -> new LocalHttpServer(door.port(), TOKEN, (reason, reference) -> { }));
+        assertThrows(IllegalArgumentException.class, () -> new LocalHttpServer(0, " ", (reason, reference, at) -> { }));
+        assertThrows(IOException.class, () -> new LocalHttpServer(door.port(), TOKEN, (reason, reference, at) -> { }));
         assertNotEquals(LocalHttpServer.newToken(), LocalHttpServer.newToken());
         assertEquals(36, LocalHttpServer.newToken().length());
     }

@@ -30,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
@@ -107,6 +108,8 @@ final class TrayApp {
     private volatile ScheduledFuture<?> settingsRetry;
     /** The log's lines written again that the tray has said. */
     private final AtomicInteger restoredSaid = new AtomicInteger();
+    /** An opening by hand waits to be tried, or is being tried: another is not asked for meanwhile. */
+    private final AtomicBoolean byHandWaiting = new AtomicBoolean();
     private final Object healthLock = new Object();
     private LocalHttpServer webDoor;
     private volatile long lastPrintOpening;
@@ -238,9 +241,16 @@ final class TrayApp {
 
     private void open(String reason, String reference, String cashier, boolean sayOpened) {
         Settings now = settings;
+        boolean byHand = reason.equals(DrawerService.REASON_HOTKEY) || reason.equals(DrawerService.REASON_TRAY);
+        // A cashier who presses again while the printer is slow asks for one opening, not one more each time.
+        if (byHand && !byHandWaiting.compareAndSet(false, true)) {
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opening"), TrayIcon.MessageType.INFO);
+            return;
+        }
+        long asked = System.nanoTime();
         openings.execute(() -> {
             try {
-                service.open(now.drawer(), reason, reference, cashier);
+                service.open(now.drawer(), reason, reference, cashier, asked);
                 followDrawer(now);
                 if (sayOpened) {
                     icon.displayMessage(Messages.text("app.name"), Messages.text("tray.opened"), TrayIcon.MessageType.NONE);
@@ -251,9 +261,12 @@ final class TrayApp {
                         TrayIcon.MessageType.ERROR);
                 return;
             } finally {
+                if (byHand) {
+                    byHandWaiting.set(false);
+                }
                 sayLog();
             }
-            if (reason.equals(DrawerService.REASON_HOTKEY) || reason.equals(DrawerService.REASON_TRAY)) {
+            if (byHand) {
                 warnOfTooMany(now.noSaleLimit());
             }
         });
@@ -525,10 +538,10 @@ final class TrayApp {
         if (web.serves()) {
             try {
                 // The page waits for the answer, so the drawer is opened on the request's own thread.
-                webDoor = new LocalHttpServer(web.port(), web.token(), (reason, reference) -> {
+                webDoor = new LocalHttpServer(web.port(), web.token(), (reason, reference, asked) -> {
                     Settings now = settings;
                     try {
-                        service.open(now.drawer(), reason, reference, "");
+                        service.open(now.drawer(), reason, reference, "", asked);
                     } finally {
                         sayLog();
                     }
