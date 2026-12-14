@@ -19,6 +19,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * With no argument, the program beside the clock. With one, a command that does its work and ends - which is how another
@@ -106,12 +107,26 @@ public final class Main {
         }
         String watching = "Watching " + printer.strip() + ". Print something to it; Ctrl+C stops.";
         BlockingQueue<DrawerException> ended = new ArrayBlockingQueue<>(1);
+        // Windows may answer just as the watch is returned: "Watching" is said once, and after "not answered" if both.
+        AtomicBoolean said = new AtomicBoolean();
+        Runnable began = () -> {
+            synchronized (said) {
+                if (said.compareAndSet(false, true)) {
+                    out.println(watching);
+                }
+            }
+        };
         try (PrintWatcher watcher = PrintWatcher.watch(printer,
                 job -> out.println(LocalTime.now().truncatedTo(ChronoUnit.SECONDS) + "  job " + job.id() + "  "
                         + job.document()),
-                () -> out.println(watching), ended::offer)) {
-            out.println(watcher.watching() ? watching
-                    : "Windows has not answered for " + watcher.printer() + " yet. Waiting; Ctrl+C stops.");
+                began, ended::offer)) {
+            synchronized (said) {
+                if (watcher.watching()) {
+                    began.run();
+                } else if (!said.get()) {
+                    out.println("Windows has not answered for " + watcher.printer() + " yet. Waiting; Ctrl+C stops.");
+                }
+            }
             throw ended.take();
         } catch (DrawerException e) {
             err.println("The printer is not watched: " + e.getMessage());

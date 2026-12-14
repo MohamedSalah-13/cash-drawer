@@ -21,6 +21,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -175,13 +176,44 @@ class PrintWatcherTest {
         assertEquals("ended PRINTER_REFUSED", heard.next());
     }
 
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aSpoolerThatCannotBeLoadedIsARefusal() {
+        Heard heard = new Heard();
+        DrawerException refused = assertThrows(DrawerException.class, () -> heard.watch(() -> {
+            throw new UnsatisfiedLinkError("Could not find JNA native support");
+        }, 10_000), "the caller is told as of any refusal, and not by an error of its own");
+        assertEquals(DrawerException.Reason.PRINTER_REFUSED, refused.reason());
+        assertEquals(List.of(), heard.all());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aHandleThatWillNotCloseDoesNotHideTheEnd() throws Exception {
+        SlowSpooler spooler = new SlowSpooler(true);
+        spooler.closeFails = true;
+        Heard heard = new Heard();
+        PrintWatcher watcher = heard.watch(spooler, 50);
+        spooler.answer.countDown();
+        assertEquals("began", heard.next());
+
+        spooler.notifyAndFail();
+        assertEquals("ended PRINTER_REFUSED", heard.next());
+        assertFalse(watcher.watching());
+        assertTrue(spooler.closed.contains("printer"), "the printer is closed after the change that would not");
+    }
+
     /** What a watch's two listeners were told, in order. */
     private static final class Heard {
         private final BlockingQueue<String> told = new LinkedBlockingQueue<>();
 
         PrintWatcher watch(SlowSpooler spooler, long startMillis) throws DrawerException {
+            return watch(() -> spooler, startMillis);
+        }
+
+        PrintWatcher watch(Supplier<SpoolerConnection.Winspool> spools, long startMillis) throws DrawerException {
             return new PrintWatcher("slow", job -> told.add("job " + job.id()), () -> told.add("began"),
-                    end -> told.add("ended " + end.reason()), spooler, startMillis);
+                    end -> told.add("ended " + end.reason()), spools, startMillis);
         }
 
         String next() throws InterruptedException {
@@ -202,6 +234,8 @@ class PrintWatcherTest {
         final List<String> closed = new CopyOnWriteArrayList<>();
         private final HANDLE event = Kernel32.INSTANCE.CreateEvent(null, false, false, null);
         private final boolean opens;
+        /** Whether the change it handed out refuses to be closed, after it was. */
+        volatile boolean closeFails;
 
         SlowSpooler(boolean opens) {
             this.opens = opens;
@@ -237,7 +271,11 @@ class PrintWatcherTest {
         @Override
         public boolean FindClosePrinterChangeNotification(HANDLE change) {
             closed.add("change");
-            return Kernel32.INSTANCE.CloseHandle(change);
+            boolean done = Kernel32.INSTANCE.CloseHandle(change);
+            if (closeFails) {
+                throw new IllegalStateException("the spooler failed to close the change");
+            }
+            return done;
         }
 
         @Override

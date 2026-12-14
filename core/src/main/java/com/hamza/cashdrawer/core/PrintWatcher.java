@@ -22,6 +22,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 
 /**
  * Watches one printer's queue in Windows and says each job another program adds to it - which is how a drawer opens
@@ -61,7 +63,10 @@ public final class PrintWatcher implements AutoCloseable {
     private final Consumer<Job> added;
     private final Runnable began;
     private final Consumer<DrawerException> ended;
-    private final SpoolerConnection.Winspool spool;
+    /** Loaded on the watch's thread, where a spooler that cannot be loaded is a refusal like any other. */
+    private final Supplier<SpoolerConnection.Winspool> spools;
+    /** The watch's thread's own. */
+    private SpoolerConnection.Winspool spool;
     private final Thread thread;
     private final Set<Integer> told = new LinkedHashSet<>();
     /**
@@ -78,14 +83,14 @@ public final class PrintWatcher implements AutoCloseable {
     private Memory options;
     private Memory refresh;
 
-    /** {@code spool} and {@code startMillis} are Windows' own and {@link #START_MILLIS}, but for a test. */
+    /** {@code spools} and {@code startMillis} give Windows' own and {@link #START_MILLIS}, but for a test. */
     PrintWatcher(String printer, Consumer<Job> added, Runnable began, Consumer<DrawerException> ended,
-                 SpoolerConnection.Winspool spool, long startMillis) throws DrawerException {
+                 Supplier<SpoolerConnection.Winspool> spools, long startMillis) throws DrawerException {
         this.printer = Objects.requireNonNull(printer, "printer").strip();
         this.added = Objects.requireNonNull(added, "added");
         this.began = Objects.requireNonNull(began, "began");
         this.ended = Objects.requireNonNull(ended, "ended");
-        this.spool = spool;
+        this.spools = Objects.requireNonNull(spools, "spools");
         if (this.printer.isEmpty()) {
             throw new DrawerException(DrawerException.Reason.NO_PRINTER, "");
         }
@@ -133,12 +138,13 @@ public final class PrintWatcher implements AutoCloseable {
     }
 
     /**
-     * As {@link #watch(String, Consumer, Consumer)}, and {@code began} is told, on the watcher's thread, when a watch
-     * that was returned before Windows answered begins after all.
+     * As {@link #watch(String, Consumer, Consumer)}, and {@code began} is told, on the watcher's thread, when Windows
+     * answers for the printer after this method stopped waiting for it. The answer can come just as this method
+     * returns: the caller may find the watch {@link #watching()} and be told {@code began} too, and should say it once.
      */
     public static PrintWatcher watch(String printer, Consumer<Job> added, Runnable began, Consumer<DrawerException> ended)
             throws DrawerException {
-        return new PrintWatcher(printer, added, began, ended, SpoolerConnection.Winspool.INSTANCE, START_MILLIS);
+        return new PrintWatcher(printer, added, began, ended, () -> SpoolerConnection.Winspool.INSTANCE, START_MILLIS);
     }
 
     public String printer() {
@@ -147,7 +153,8 @@ public final class PrintWatcher implements AutoCloseable {
 
     /** Whether the printer is watched now: not while Windows has yet to answer for it, nor once the watch ended. */
     public boolean watching() {
-        return watched && running;
+        // The thread too: one that died of what nothing here foresaw watches nothing.
+        return watched && running && thread.isAlive();
     }
 
     private void watch() {
@@ -155,6 +162,7 @@ public final class PrintWatcher implements AutoCloseable {
         HANDLE change = null;
         DrawerException failure = null;
         try {
+            spool = spools.get();
             HANDLEByReference opened = new HANDLEByReference();
             if (!spool.OpenPrinterW(new WString(printer), opened, null)) {
                 int error = Kernel32.INSTANCE.GetLastError();
@@ -195,10 +203,10 @@ public final class PrintWatcher implements AutoCloseable {
             failure = new DrawerException(DrawerException.Reason.PRINTER_REFUSED, printer, String.valueOf(e), e);
         } finally {
             if (change != null) {
-                spool.FindClosePrinterChangeNotification(change);
+                closeQuietly(spool::FindClosePrinterChangeNotification, change);
             }
             if (printerHandle != null) {
-                spool.ClosePrinter(printerHandle);
+                closeQuietly(spool::ClosePrinter, printerHandle);
             }
             if (running && failure != null) {
                 running = false;
@@ -207,6 +215,15 @@ public final class PrintWatcher implements AutoCloseable {
                     tell(() -> ended.accept(end));
                 }
             }
+        }
+    }
+
+    /** Closes what the spooler handed out. One that will not close leaves nothing to do, and the end is still said. */
+    private static void closeQuietly(Predicate<HANDLE> close, HANDLE handle) {
+        try {
+            close.test(handle);
+        } catch (Throwable ignored) {
+            // the watch ends either way
         }
     }
 
