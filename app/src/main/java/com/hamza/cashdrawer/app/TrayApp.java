@@ -28,6 +28,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
@@ -39,6 +40,8 @@ final class TrayApp {
 
     /** Jobs this close together are one receipt. */
     private static final long PRINT_QUIET_MILLIS = 2000;
+    /** How often what waits for the log is written, as Excel may have let it go meanwhile. */
+    private static final long LOG_SECONDS = 30;
     /** How long to wait before each new try at a watch that would not start or that stopped; the last repeats. */
     private static final long[] WATCH_RETRY_SECONDS = {5, 15, 30, 60};
     /** The name the update window and its folder carry. */
@@ -92,6 +95,8 @@ final class TrayApp {
     private volatile boolean watchDown;
     private volatile boolean hotkeyDown;
     private volatile boolean webDown;
+    /** The log's lines written again that the tray has said. */
+    private final AtomicInteger restoredSaid = new AtomicInteger();
     private LocalHttpServer webDoor;
     private volatile long lastPrintOpening;
     /** Touched on the JavaFX thread only. */
@@ -132,6 +137,8 @@ final class TrayApp {
         registerHotkey();
         watchPrinter();
         openWebDoor();
+        // At once too: lines an earlier run or a command left waiting show on the icon from the start.
+        keeper.scheduleWithFixedDelay(this::keepLog, 0, LOG_SECONDS, TimeUnit.SECONDS);
         Platform.runLater(() -> updates = UpdatePrompt.create(updater, null)
                 .language(Messages.arabic() ? "ar" : "en")
                 .onExit(this::exit)
@@ -201,6 +208,7 @@ final class TrayApp {
             Pin.forget(typed.get());
             if (who.isEmpty()) {
                 service.refusedForPin(reason);
+                sayLog();
                 Fx.say(null, Alert.AlertType.ERROR, Messages.text("pin.wrong"));
             }
             return who;
@@ -221,6 +229,8 @@ final class TrayApp {
             } catch (DrawerException e) {
                 icon.displayMessage(Messages.text("app.name"), Messages.of(e), TrayIcon.MessageType.ERROR);
                 return;
+            } finally {
+                sayLog();
             }
             if (reason.equals(DrawerService.REASON_HOTKEY) || reason.equals(DrawerService.REASON_TRAY)) {
                 warnOfTooMany(now.noSaleLimit());
@@ -441,9 +451,34 @@ final class TrayApp {
         if (webDown) {
             tip.append('\n').append(Messages.text("tray.problem.web"));
         }
-        boolean down = watchDown || hotkeyDown || webDown;
+        OpenLog.Backlog backlog = log.backlog();
+        if (backlog.behind()) {
+            tip.append('\n').append(Messages.text("tray.problem.log", backlog.waiting() + backlog.unwritten()));
+        }
+        boolean down = watchDown || hotkeyDown || webDown || backlog.behind();
         icon.setImage(down ? AppIcon.drawWarning(32) : AppIcon.draw(32));
         icon.setToolTip(tip.toString());
+    }
+
+    /** Writes what waits for the log, and shows what still does. On the keeper, every {@link #LOG_SECONDS}. */
+    private void keepLog() {
+        try {
+            log.flush();
+            sayLog();
+        } catch (RuntimeException e) {
+            // Tried again next time: a task that throws is never run again.
+        }
+    }
+
+    /** Shows on the icon what is not in the log yet, and says once of lines written again after they went missing. */
+    private void sayLog() {
+        int restored = log.backlog().restored();
+        int said = restoredSaid.getAndAccumulate(restored, Math::max);
+        if (restored > said) {
+            icon.displayMessage(Messages.text("app.name"), Messages.text("tray.log.restored", restored - said),
+                    TrayIcon.MessageType.WARNING);
+        }
+        showHealth();
     }
 
     /** Opens, moves or shuts the door a web program opens the drawer through, as the settings now say. */
@@ -459,7 +494,11 @@ final class TrayApp {
                 // The page waits for the answer, so the drawer is opened on the request's own thread.
                 webDoor = new LocalHttpServer(web.port(), web.token(), (reason, reference) -> {
                     Settings now = settings;
-                    service.open(now.drawer(), reason, reference, "");
+                    try {
+                        service.open(now.drawer(), reason, reference, "");
+                    } finally {
+                        sayLog();
+                    }
                     followDrawer(now);
                 }, () -> settings.drawer().type());
             } catch (IOException | RuntimeException e) {

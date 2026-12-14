@@ -8,10 +8,14 @@ import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -80,6 +84,82 @@ class OpenLogTest {
     }
 
     @Test
+    void aLineTheLockIsNotGivenForIsHeldAndWrittenOnceItIs() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"), 100);
+        log.record("first", true, "");
+        try (FileChannel channel = FileChannel.open(folder.resolve("openings.lock"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE); FileLock another = channel.lock()) {
+            long start = System.nanoTime();
+            log.record("while another writes", true, "");
+            assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5), "the opening is not held up");
+            assertEquals(List.of("first"), reasons(log.file()));
+            assertEquals(new OpenLog.Backlog(0, 1, 0), log.backlog(), "the tray shows it");
+            assertEquals(List.of("first", "while another writes"), reasons(log.lines()), "the report counts it");
+        }
+        log.flush();
+        assertEquals(List.of("first", "while another writes"), reasons(log.file()));
+        assertFalse(log.backlog().behind());
+    }
+
+    @Test
+    void aLineNeitherFileTakesIsHeldAndWrittenLater() throws Exception {
+        // Folders where the two files should be: no system lets a line be appended to either.
+        Path file = Files.createDirectories(folder.resolve("openings.csv"));
+        Path pending = Files.createDirectories(folder.resolve("openings.pending.csv"));
+        OpenLog log = new OpenLog(file);
+        log.record("held", true, "");
+        assertEquals(new OpenLog.Backlog(0, 1, 0), log.backlog());
+
+        Files.delete(file);
+        Files.delete(pending);
+        log.flush();
+        assertEquals(List.of("held"), reasons(file));
+        assertFalse(log.backlog().behind());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aLineGoneFromTheWaitingFileIsWrittenAgain() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"));
+        log.record("first", true, "");
+        WinNT.HANDLE excel = holdLikeExcel(log.file());
+        try {
+            log.record("while Excel has it", true, "");
+            assertEquals(new OpenLog.Backlog(1, 0, 0), log.backlog(), "it waits in the file");
+            Files.write(log.pendingFile(), new byte[0]);
+            log.flush();
+            assertEquals(new OpenLog.Backlog(0, 1, 0), log.backlog(), "gone from the file, and still remembered");
+            assertEquals(List.of("first", "while Excel has it"), reasons(log.lines()));
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(excel);
+        }
+
+        log.flush();
+        assertEquals(List.of("first", "while Excel has it"), reasons(log.file()));
+        assertEquals(new OpenLog.Backlog(0, 0, 1), log.backlog(), "said, for the tray to tell");
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aLineAnotherProcessMovedToTheLogIsNotWrittenTwice() throws Exception {
+        OpenLog tray = new OpenLog(folder.resolve("openings.csv"));
+        OpenLog command = new OpenLog(folder.resolve("openings.csv"));
+        tray.record("first", true, "");
+        WinNT.HANDLE excel = holdLikeExcel(tray.file());
+        try {
+            tray.record("while Excel has it", true, "");
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(excel);
+        }
+
+        command.record("by the command", true, "");
+        assertEquals(List.of("first", "while Excel has it", "by the command"), reasons(tray.file()));
+        tray.flush();
+        assertEquals(List.of("first", "while Excel has it", "by the command"), reasons(tray.file()));
+        assertEquals(new OpenLog.Backlog(0, 0, 0), tray.backlog());
+    }
+
+    @Test
     void aNewLogStartsWithItsHeaderForExcel() throws Exception {
         OpenLog log = new OpenLog(folder.resolve("openings.csv"));
         log.record("tray", true, "");
@@ -102,6 +182,18 @@ class OpenLogTest {
 
     /** The reason column of each line after the header. */
     private static List<String> reasons(Path csv) throws Exception {
-        return Files.readAllLines(csv, StandardCharsets.UTF_8).stream().skip(1).map(line -> line.split(",")[1]).toList();
+        return reasons(Files.readAllLines(csv, StandardCharsets.UTF_8).stream().skip(1).toList());
+    }
+
+    private static List<String> reasons(List<String> lines) {
+        return lines.stream().map(line -> line.split(",")[1]).toList();
+    }
+
+    /** What Excel does with a file it opened: others may read it, nobody may write it. */
+    private static WinNT.HANDLE holdLikeExcel(Path file) {
+        WinNT.HANDLE excel = Kernel32.INSTANCE.CreateFile(file.toString(), WinNT.GENERIC_READ, WinNT.FILE_SHARE_READ,
+                null, WinNT.OPEN_EXISTING, WinNT.FILE_ATTRIBUTE_NORMAL, null);
+        assertNotEquals(WinBase.INVALID_HANDLE_VALUE, excel);
+        return excel;
     }
 }

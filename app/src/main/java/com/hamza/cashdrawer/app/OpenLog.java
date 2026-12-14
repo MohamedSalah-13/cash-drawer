@@ -1,8 +1,12 @@
 package com.hamza.cashdrawer.app;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,9 +16,12 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Every opening of the drawer, one line each, appended to a CSV file a shop's owner opens in Excel: when, why, the
@@ -24,6 +31,11 @@ import java.util.Optional;
  * {@code openings.pending.csv} beside it, and goes into the log, in order, at the next opening once Excel has let go -
  * none is lost. The program's own "opening log" shows a copy (see {@link #copyForReading(Path)}), so Excel never holds
  * the real file in the first place.
+ *
+ * <p>A line waits for the log's lock two seconds at most. One that is put in neither file - the lock was not given, or
+ * neither file can be written - is held by the process and written at the next chance. The waiting file is not
+ * protected as the log is: the process remembers the lines it left there and writes again any that went from it.
+ * {@link #backlog()} says what is not in the log yet, for the tray's icon.
  */
 public final class OpenLog {
 
@@ -43,11 +55,37 @@ public final class OpenLog {
     /** The mark that makes Excel read the file as UTF-8. */
     private static final String BOM = "﻿";
     private static final DateTimeFormatter COPY_NAME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH-mm-ss");
+    /** How long a line waits for the log's lock, while another process writes, before it is held for later. */
+    private static final long LOCK_MILLIS = 2000;
+
+    /** What is not in the log yet, as this process last saw it, and how many of its lines it wrote again. */
+    record Backlog(int waiting, int unwritten, int restored) {
+
+        /** Whether any line is not in the log yet: waiting in the file, or held by this process. */
+        boolean behind() {
+            return waiting > 0 || unwritten > 0;
+        }
+    }
 
     private final Path file;
+    private final long lockMillis;
+    /** This process's lines that are in no file yet. */
+    private final List<String> held = new ArrayList<>();
+    /** This process's lines left in the waiting file, until they are seen in the log. */
+    private final List<String> queued = new ArrayList<>();
+    /** The log's length when the first of {@link #queued} was left waiting: they can only be after it. */
+    private long queuedFrom;
+    private int restored;
+    private volatile Backlog backlog = new Backlog(0, 0, 0);
 
     public OpenLog(Path file) {
+        this(file, LOCK_MILLIS);
+    }
+
+    /** {@code lockMillis} is {@link #LOCK_MILLIS}, but for a test. */
+    OpenLog(Path file, long lockMillis) {
         this.file = Objects.requireNonNull(file, "file").toAbsolutePath();
+        this.lockMillis = lockMillis;
     }
 
     public Path file() {
@@ -80,20 +118,44 @@ public final class OpenLog {
         String line = String.join(",",
                 DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(LocalDateTime.now().truncatedTo(ChronoUnit.SECONDS)),
                 cell(reason), cell(who.isEmpty() ? System.getProperty("user.name", "") : who), result, cell(detail));
+        held.add(line);
         try {
-            locked(() -> write(List.of(line)));
+            locked(this::write);
         } catch (IOException e) {
-            System.err.println("The opening was not logged: " + e.getMessage() + System.lineSeparator() + line);
+            System.err.println("The opening could not be logged now: " + e.getMessage() + System.lineSeparator() + line);
+        } finally {
+            noteBacklog();
         }
     }
 
     /** Puts the lines still waiting into the log, if it can be written now. */
     public synchronized void flush() {
         try {
-            locked(() -> write(List.of()));
+            locked(this::write);
         } catch (IOException e) {
             System.err.println("The waiting openings were not logged: " + e.getMessage());
+        } finally {
+            noteBacklog();
         }
+    }
+
+    /** What is not in the log yet, as of this process's last write; never waits for one. */
+    Backlog backlog() {
+        return backlog;
+    }
+
+    private void noteBacklog() {
+        int waiting;
+        int missing;
+        try {
+            List<String> inFile = waiting();
+            waiting = inFile.size();
+            missing = missing(inFile).size();
+        } catch (IOException unreadable) {
+            waiting = backlog.waiting();
+            missing = 0;
+        }
+        backlog = new Backlog(waiting, held.size() + missing, restored);
     }
 
     /**
@@ -102,7 +164,7 @@ public final class OpenLog {
      */
     public synchronized Optional<Path> copyForReading(Path folder) throws IOException {
         flush();
-        List<String> waiting = waiting();
+        List<String> waiting = notInLog();
         if ((!Files.exists(file) || Files.size(file) == 0) && waiting.isEmpty()) {
             return Optional.empty();
         }
@@ -127,7 +189,7 @@ public final class OpenLog {
             // Not readAllLines: one byte that is not UTF-8, from a program that saved the file, would hide every line.
             new String(Files.readAllBytes(file), StandardCharsets.UTF_8).lines().forEach(lines::add);
         }
-        lines.addAll(waiting());
+        lines.addAll(notInLog());
         lines.removeIf(line -> line.isBlank() || line.replace(BOM, "").equals(HEADER));
         return lines;
     }
@@ -185,25 +247,39 @@ public final class OpenLog {
                 : clean.substring(0, clean.offsetByCodePoints(0, longest)).strip();
     }
 
-    /** Appends the waiting lines and then {@code lines} to the log; what cannot be appended waits. Holds the lock. */
-    private void write(List<String> lines) throws IOException {
+    /**
+     * Appends what is not in the log yet: the waiting file's lines, this process's that went from it, and those it
+     * holds. What cannot be appended waits in the file. Holds the lock.
+     */
+    private void write() throws IOException {
         List<String> waiting = waiting();
-        if (waiting.isEmpty() && lines.isEmpty()) {
+        List<String> missing = missing(waiting);
+        if (waiting.isEmpty() && missing.isEmpty() && held.isEmpty()) {
+            queued.clear();
             return;
         }
         List<String> all = new ArrayList<>(waiting);
-        all.addAll(lines);
+        all.addAll(missing);
+        all.addAll(held);
         try {
             append(all);
         } catch (IOException busy) {
             // Most often Excel, which keeps a file it opened from being written. The waiting lines are already
-            // waiting; the new ones join them.
-            if (!lines.isEmpty()) {
-                Files.write(pendingFile(), lines, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+            // waiting; this process's join them. One that went from the file is still remembered.
+            if (!held.isEmpty()) {
+                if (queued.isEmpty()) {
+                    queuedFrom = Files.isRegularFile(file) ? Files.size(file) : 0;
+                }
+                Files.write(pendingFile(), held, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                         StandardOpenOption.APPEND);
+                queued.addAll(held);
+                held.clear();
             }
             return;
         }
+        restored += missing.size();
+        queued.clear();
+        held.clear();
         if (!waiting.isEmpty()) {
             // Emptied, not deleted: in an installed copy the cashier may not make files in the folder, so a deleted one
             // could not be made again for the next lines that have to wait.
@@ -227,12 +303,85 @@ public final class OpenLog {
         return Files.isRegularFile(pending) ? Files.readAllLines(pending, StandardCharsets.UTF_8) : List.of();
     }
 
+    /** The lines not in the log yet: the waiting file's, this process's that went from it, and those it holds. */
+    private List<String> notInLog() throws IOException {
+        List<String> waiting = waiting();
+        List<String> lines = new ArrayList<>(waiting);
+        lines.addAll(missing(waiting));
+        lines.addAll(held);
+        return lines;
+    }
+
+    /**
+     * This process's lines it left waiting that are neither in the waiting file now nor in the log since, where another
+     * process may have moved them. None while the log cannot be read: they are looked for again at the next write.
+     */
+    private List<String> missing(List<String> waiting) {
+        if (queued.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Integer> found = new HashMap<>();
+        try {
+            linesSince(queuedFrom).forEach(line -> found.merge(line, 1, Integer::sum));
+        } catch (IOException unreadable) {
+            return List.of();
+        }
+        waiting.forEach(line -> found.merge(line, 1, Integer::sum));
+        List<String> missing = new ArrayList<>();
+        for (String line : queued) {
+            if (found.merge(line, -1, Integer::sum) < 0) {
+                missing.add(line);
+            }
+        }
+        return missing;
+    }
+
+    /** The log's lines from byte {@code from} on; all of them if it is shorter than that now. */
+    private List<String> linesSince(long from) throws IOException {
+        if (!Files.isRegularFile(file)) {
+            return List.of();
+        }
+        try (SeekableByteChannel channel = Files.newByteChannel(file)) {
+            long size = channel.size();
+            channel.position(size < from ? 0 : from);
+            ByteBuffer tail = ByteBuffer.allocate(Math.toIntExact(size - channel.position()));
+            while (tail.hasRemaining() && channel.read(tail) >= 0) {
+                // read on
+            }
+            return new String(tail.array(), 0, tail.position(), StandardCharsets.UTF_8).lines().toList();
+        }
+    }
+
     /** Runs {@code work} holding the log's lock, so two processes never move the waiting lines at once. */
     private void locked(Work work) throws IOException {
         Files.createDirectories(file.getParent());
         try (FileChannel channel = FileChannel.open(lockFile(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-             FileLock ignored = channel.lock()) {
+             FileLock ignored = lock(channel)) {
             work.run();
+        }
+    }
+
+    /** The log's lock, asked for again until {@link #lockMillis} have passed. */
+    private FileLock lock(FileChannel channel) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(lockMillis);
+        while (true) {
+            try {
+                FileLock lock = channel.tryLock();
+                if (lock != null) {
+                    return lock;
+                }
+            } catch (OverlappingFileLockException inThisProcess) {
+                // another OpenLog of this process's writes
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                throw new IOException("the log's lock was not given in " + lockMillis + " ms");
+            }
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("interrupted while waiting for the log's lock");
+            }
         }
     }
 
