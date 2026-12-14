@@ -10,11 +10,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -28,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AppTest {
@@ -211,6 +214,40 @@ class AppTest {
         assertEquals(chosen, Settings.load(AppPaths.settingsFile()));
         assertEquals(Main.USAGE, Main.run(new String[]{"apply-settings"},
                 new DrawerService(new OpenLog(folder.resolve("l.csv"))), quiet(), quiet()));
+
+        // Read as no settings, a file that is not there, or is empty, would put the defaults in place of these.
+        Path empty = Files.createFile(folder.resolve("empty.properties"));
+        for (Path none : List.of(folder.resolve("not-there.properties"), empty)) {
+            assertEquals(Main.FAILED, Main.run(new String[]{"apply-settings", none.toString()},
+                    new DrawerService(new OpenLog(folder.resolve("l.csv"))), quiet(), quiet()), none.toString());
+            assertEquals(chosen, Settings.load(AppPaths.settingsFile()));
+        }
+    }
+
+    @Test
+    void settingsThatCannotBeReadAreAnErrorAndNotTheDefaults() throws Exception {
+        // A printer's share written by hand: a backslash and a u, and no four hex digits after them.
+        Path escape = Files.writeString(folder.resolve("escape.properties"), "printer=\\\\server\\users\n");
+        assertThrows(IOException.class, () -> Settings.load(escape));
+
+        // As an editor saves it in Arabic Windows' code page.
+        Path ansi = folder.resolve("ansi.properties");
+        Files.write(ansi, "printer=طابعة\n".getBytes(Charset.forName("windows-1256")));
+        IOException notUtf8 = assertThrows(IOException.class, () -> Settings.load(ansi));
+        assertTrue(notUtf8.getMessage().contains("UTF-8"), notUtf8.getMessage());
+    }
+
+    @Test
+    void theCommandsSayWhenTheSettingsCannotBeRead() throws Exception {
+        System.setProperty(AppPaths.DIRECTORY_PROPERTY, folder.toString());
+        Files.writeString(AppPaths.settingsFile(), "printer=\\\\server\\users\n");
+        for (String command : List.of("open", "watch")) {
+            ByteArrayOutputStream said = new ByteArrayOutputStream();
+            assertEquals(Main.FAILED, Main.run(new String[]{command}, new DrawerService(new OpenLog(AppPaths.logFile())),
+                    quiet(), new PrintStream(said, true, StandardCharsets.UTF_8)), command);
+            assertTrue(said.toString(StandardCharsets.UTF_8).contains("could not be read"),
+                    command + ": " + said.toString(StandardCharsets.UTF_8));
+        }
     }
 
     @Test

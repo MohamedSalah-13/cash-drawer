@@ -11,6 +11,7 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.channels.Channels;
 import java.nio.channels.FileChannel;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
@@ -140,7 +141,10 @@ public record Settings(DrawerConfig drawer, String hotkey, boolean watch, String
                 Language.AUTO);
     }
 
-    /** The settings in {@code file}; the defaults when there is none. An unreadable value reads as its default. */
+    /**
+     * The settings in {@code file}; the defaults when there is none. An unreadable value reads as its default, but a file
+     * that cannot be read as a whole is an {@link IOException}: running on the defaults instead would pass for settings.
+     */
     public static Settings load(Path file) throws IOException {
         if (!Files.isRegularFile(file)) {
             return defaults();
@@ -148,6 +152,12 @@ public record Settings(DrawerConfig drawer, String hotkey, boolean watch, String
         Properties stored = new Properties();
         try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
             stored.load(reader);
+        } catch (CharacterCodingException e) {
+            // As an editor saves it in the ANSI code page.
+            throw new IOException("it is not UTF-8 text", e);
+        } catch (IllegalArgumentException e) {
+            // A backslash and a u not followed by four hex digits, as a printer's share written by hand may have.
+            throw new IOException(e.getMessage(), e);
         }
         // The installer makes the file empty: nobody has set this computer up yet.
         if (stored.isEmpty()) {
