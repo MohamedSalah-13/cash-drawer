@@ -128,7 +128,8 @@ public final class LocalHttpServer implements AutoCloseable {
             return;
         }
         try {
-            opener.open(DrawerService.REASON_HTTP, query.getOrDefault("reason", query.getOrDefault("ref", "")));
+            String reference = query.getOrDefault("reason", "");
+            opener.open(DrawerService.REASON_HTTP, reference.isBlank() ? query.getOrDefault("ref", "") : reference);
             answer(exchange, 200, "{\"opened\":true}");
         } catch (DrawerException e) {
             answer(exchange, 502, "{\"opened\":false,\"error\":\"" + e.reason().name() + "\"}");

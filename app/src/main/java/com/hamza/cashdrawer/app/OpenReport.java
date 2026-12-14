@@ -42,8 +42,8 @@ record OpenReport(LocalDate day, int print, int http, int command, int unnumbere
                         // Up to 0.3.0 "open INV-1234" wrote the invoice as its reason.
                         default -> command++;
                     }
-                    if (List.of(DrawerService.REASON_HTTP, DrawerService.REASON_COMMAND).contains(entry.reason())
-                            && entry.detail().isBlank()) {
+                    String invoice = invoiceOf(entry);
+                    if (invoice != null && namesNothing(invoice)) {
                         unnumbered++;
                     }
                     if (List.of(DrawerService.REASON_HOTKEY, DrawerService.REASON_TRAY, DrawerService.REASON_TEST)
@@ -65,6 +65,24 @@ record OpenReport(LocalDate day, int print, int http, int command, int unnumbere
             }
         }
         return new OpenReport(day, print, http, command, unnumbered, hotkey, tray, test, failed, wrongPin, leftOpen, byHand);
+    }
+
+    /**
+     * What a web program's or a command's opening gave as its invoice: the detail, or the reason itself in a line of
+     * 0.3.0 or older, which wrote the text after "open" there. Null for an opening another way.
+     */
+    private static String invoiceOf(OpenLog.Entry entry) {
+        return switch (entry.reason()) {
+            case DrawerService.REASON_PRINT, DrawerService.REASON_HOTKEY, DrawerService.REASON_TRAY,
+                 DrawerService.REASON_TEST -> null;
+            case DrawerService.REASON_HTTP, DrawerService.REASON_COMMAND -> entry.detail();
+            default -> entry.reason();
+        };
+    }
+
+    /** Whether {@code text} names nothing: spaces, a direction mark or a dash alone are no invoice's number. */
+    static boolean namesNothing(String text) {
+        return text.codePoints().noneMatch(Character::isLetterOrDigit);
     }
 
     /** Openings a person asked for, with no sale behind them that this program knows of. */

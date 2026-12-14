@@ -179,12 +179,16 @@ class OversightTest {
                 2026-11-30T09:04:00,INV-9,till,OPENED,
                 2026-11-30T09:05:00,print,till,OPENED,
                 2026-11-30T09:06:00,command,till,FAILED,NO_PRINTER
+                2026-11-30T09:07:00,,till,OPENED,
+                2026-11-30T09:08:00,http,till,OPENED,\u200F
+                2026-11-30T09:09:00,command,till,OPENED,-
                 """);
         OpenReport report = OpenReport.of(new OpenLog(file).entries(), LocalDate.of(2026, 11, 30));
-        assertEquals(2, report.unnumbered(), "not the print, not a failure, and not the invoice an older version wrote as a reason");
+        assertEquals(5, report.unnumbered(), "not the print, not a failure, and not the invoice an older version wrote "
+                + "as a reason; but its empty one, and a mark or a dash alone, are no number");
         assertEquals(0, report.withoutSale(), "a program that gives no number does not use up the owner's limit");
-        assertEquals(6, report.opened());
-        assertTrue(report.text().contains("with no invoice number: 2"), report.text());
+        assertEquals(9, report.opened());
+        assertTrue(report.text().contains("with no invoice number: 5"), report.text());
     }
 
     @Test
