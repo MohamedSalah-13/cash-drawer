@@ -249,7 +249,7 @@ give the till's cashier a standard account. Opening with a print job, the `open`
 ask for no secret number - they are other programs - but each opening is logged, and what the log holds the cashier
 cannot change. The log is not proof that there was no other opening, though: while it cannot be written - Excel has it
 open - lines wait in a file beside it that is not protected the same way. The tray icon turns red while any line
-waits, and the tray program writes its own lines again if they go missing.
+waits, and the tray program, while it runs, writes its own lines again if they go from that file.
 
 **A number for each cashier** is added beside it, once the owner's is set. A cashier's number opens the drawer and nothing
 else: the settings and the day's report ask for the owner's, so it cannot be removed while a cashier

@@ -97,6 +97,7 @@ final class TrayApp {
     private volatile boolean webDown;
     /** The log's lines written again that the tray has said. */
     private final AtomicInteger restoredSaid = new AtomicInteger();
+    private final Object healthLock = new Object();
     private LocalHttpServer webDoor;
     private volatile long lastPrintOpening;
     /** Touched on the JavaFX thread only. */
@@ -139,6 +140,8 @@ final class TrayApp {
         openWebDoor();
         // At once too: lines an earlier run or a command left waiting show on the icon from the start.
         keeper.scheduleWithFixedDelay(this::keepLog, 0, LOG_SECONDS, TimeUnit.SECONDS);
+        // Lines only this process holds go to a file before it ends: from the menu, for an update, or with Windows.
+        Runtime.getRuntime().addShutdownHook(new Thread(log::flush, "cash-drawer-log"));
         Platform.runLater(() -> updates = UpdatePrompt.create(updater, null)
                 .language(Messages.arabic() ? "ar" : "en")
                 .onExit(this::exit)
@@ -437,8 +440,17 @@ final class TrayApp {
         }, seconds, TimeUnit.SECONDS);
     }
 
-    /** The tray's icon and tooltip as things stand: a red mark, and what stopped, while anything has. */
+    /**
+     * The tray's icon and tooltip as things stand: a red mark, and what stopped, while anything has. One thread at a
+     * time, so that none draws what it saw over what a later one saw.
+     */
     private void showHealth() {
+        synchronized (healthLock) {
+            drawHealth();
+        }
+    }
+
+    private void drawHealth() {
         String key = settings.hotkey();
         StringBuilder tip = new StringBuilder(key.isEmpty() ? Messages.text("tray.tooltip.nokey")
                 : Messages.text("tray.tooltip", key));

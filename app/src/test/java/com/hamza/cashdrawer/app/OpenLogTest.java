@@ -84,7 +84,7 @@ class OpenLogTest {
     }
 
     @Test
-    void aLineTheLockIsNotGivenForIsHeldAndWrittenOnceItIs() throws Exception {
+    void aLineTheLockIsNotGivenForWaitsInTheFileAnyway() throws Exception {
         OpenLog log = new OpenLog(folder.resolve("openings.csv"), 100);
         log.record("first", true, "");
         try (FileChannel channel = FileChannel.open(folder.resolve("openings.lock"), StandardOpenOption.CREATE,
@@ -93,11 +93,25 @@ class OpenLogTest {
             log.record("while another writes", true, "");
             assertTrue(System.nanoTime() - start < TimeUnit.SECONDS.toNanos(5), "the opening is not held up");
             assertEquals(List.of("first"), reasons(log.file()));
-            assertEquals(new OpenLog.Backlog(0, 1, 0), log.backlog(), "the tray shows it");
+            assertEquals(new OpenLog.Backlog(1, 0, 0), log.backlog(), "the tray shows it");
             assertEquals(List.of("first", "while another writes"), reasons(log.lines()), "the report counts it");
         }
-        log.flush();
+        // Not in this process's memory only: a command's ends with it, and another process writes what it left.
+        new OpenLog(log.file()).flush();
         assertEquals(List.of("first", "while another writes"), reasons(log.file()));
+        log.flush();
+        assertEquals(List.of("first", "while another writes"), reasons(log.file()), "not twice");
+        assertFalse(log.backlog().behind());
+    }
+
+    @Test
+    void aWaitingFileThatIsNotUtf8StopsNoLine() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"));
+        log.record("first", true, "");
+        // As Excel saves it in the ANSI code page: one byte that is no UTF-8.
+        Files.write(log.pendingFile(), "2026-01-01T00:00:00,\u00c7,someone,OPENED,\n".getBytes(StandardCharsets.ISO_8859_1));
+        log.record("next", true, "");
+        assertEquals(List.of("first", "\ufffd", "next"), reasons(log.file()));
         assertFalse(log.backlog().behind());
     }
 
@@ -128,15 +142,68 @@ class OpenLogTest {
             assertEquals(new OpenLog.Backlog(1, 0, 0), log.backlog(), "it waits in the file");
             Files.write(log.pendingFile(), new byte[0]);
             log.flush();
-            assertEquals(new OpenLog.Backlog(0, 1, 0), log.backlog(), "gone from the file, and still remembered");
+            assertEquals(new OpenLog.Backlog(1, 0, 1), log.backlog(), "gone from the file, and put back in it");
             assertEquals(List.of("first", "while Excel has it"), reasons(log.lines()));
         } finally {
             Kernel32.INSTANCE.CloseHandle(excel);
         }
 
-        log.flush();
+        // By another process too, as once the tray was closed.
+        new OpenLog(log.file()).flush();
         assertEquals(List.of("first", "while Excel has it"), reasons(log.file()));
+        log.flush();
+        assertEquals(List.of("first", "while Excel has it"), reasons(log.file()), "not twice");
         assertEquals(new OpenLog.Backlog(0, 0, 1), log.backlog(), "said, for the tray to tell");
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aLineGoneWhileTheLogCannotBeReadIsNotForgotten() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"));
+        log.record("first", true, "");
+        WinNT.HANDLE nobodyElse = Kernel32.INSTANCE.CreateFile(log.file().toString(), WinNT.GENERIC_READ, 0, null,
+                WinNT.OPEN_EXISTING, WinNT.FILE_ATTRIBUTE_NORMAL, null);
+        assertNotEquals(WinBase.INVALID_HANDLE_VALUE, nobodyElse);
+        try {
+            log.record("while nobody may read it", true, "");
+            Files.write(log.pendingFile(), new byte[0]);
+            log.flush();
+            assertTrue(log.backlog().behind(), "not known to be in the log, so shown as not");
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(nobodyElse);
+        }
+
+        log.flush();
+        assertEquals(List.of("first", "while nobody may read it"), reasons(log.file()));
+        assertFalse(log.backlog().behind());
+    }
+
+    @Test
+    @EnabledOnOs(OS.WINDOWS)
+    void aWaitingFileThatCannotBeEmptiedIsNotWrittenTwice() throws Exception {
+        OpenLog log = new OpenLog(folder.resolve("openings.csv"));
+        log.record("first", true, "");
+        WinNT.HANDLE excel = holdLikeExcel(log.file());
+        try {
+            log.record("waiting", true, "");
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(excel);
+        }
+
+        WinNT.HANDLE waitingInExcel = holdLikeExcel(log.pendingFile());
+        try {
+            log.flush();
+            log.flush();
+            log.record("next", true, "");
+            assertEquals(List.of("first", "next"), reasons(log.file()), "what waits stays until it can be emptied");
+            assertEquals(new OpenLog.Backlog(1, 0, 0), log.backlog());
+        } finally {
+            Kernel32.INSTANCE.CloseHandle(waitingInExcel);
+        }
+        log.flush();
+        log.flush();
+        assertEquals(List.of("first", "next", "waiting"), reasons(log.file()));
+        assertFalse(log.backlog().behind());
     }
 
     @Test

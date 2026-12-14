@@ -91,6 +91,12 @@ public final class Main {
         } catch (DrawerException e) {
             err.println("The drawer did not open: " + e.getMessage());
             return FAILED;
+        } finally {
+            // This process ends now, and with it a line it still holds. The code still says what the drawer did: a
+            // program that tried again would open it twice.
+            if (service.log().backlog().unwritten() > 0) {
+                err.println("The opening is in no log: neither the log nor the file beside it could be written.");
+            }
         }
     }
 
