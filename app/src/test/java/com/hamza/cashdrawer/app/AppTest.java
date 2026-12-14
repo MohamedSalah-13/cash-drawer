@@ -175,6 +175,21 @@ class AppTest {
     }
 
     @Test
+    void aCommandWhoseOpeningNoFileTakesSaysSo() throws Exception {
+        System.setProperty(AppPaths.DIRECTORY_PROPERTY, folder.toString());
+        // Folders where the two files should be: no system lets a line be appended to either.
+        Files.createDirectories(AppPaths.logFile());
+        Files.createDirectories(new OpenLog(AppPaths.logFile()).pendingFile());
+        ByteArrayOutputStream said = new ByteArrayOutputStream();
+
+        int code = Main.run(new String[]{"open"}, new DrawerService(new OpenLog(AppPaths.logFile())), quiet(),
+                new PrintStream(said, true, StandardCharsets.UTF_8));
+
+        assertEquals(Main.FAILED, code, "still what the drawer did");
+        assertTrue(said.toString(StandardCharsets.UTF_8).contains("in no log"), said.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
     void theSettingsFileReachesTheAdministratorsRunWhole() {
         assertEquals("apply-settings", AsAdministrator.quoted("apply-settings"));
         assertEquals("\"C:\\Users\\Cashier One\\AppData\\Local\\Temp\\s.properties\"",
