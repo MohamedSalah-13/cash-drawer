@@ -162,9 +162,33 @@ class OversightTest {
                 2026-12-01T00:00:00,tray,till,OPENED,
                 """);
         OpenReport report = OpenReport.of(new OpenLog(file).entries(), LocalDate.of(2026, 11, 30));
-        assertEquals(new OpenReport(LocalDate.of(2026, 11, 30), 1, 1, 2, 1, 1, 1, 1, 2, 1, Map.of("منى", 2, "till", 1)), report);
+        assertEquals(new OpenReport(LocalDate.of(2026, 11, 30), 1, 1, 2, 1, 1, 1, 1, 1, 2, 1, Map.of("منى", 2, "till", 1)), report);
         assertEquals(7, report.opened());
         assertEquals(3, report.withoutSale());
+    }
+
+    @Test
+    void anOpeningByAnotherProgramThatNamesNoInvoiceIsCountedApartAndIsNotWithoutASale() throws Exception {
+        Path file = folder.resolve("openings.csv");
+        Files.writeString(file, """
+                time,reason,user,result,detail
+                2026-11-30T09:00:00,http,till,OPENED,INV-7
+                2026-11-30T09:01:00,http,till,OPENED,
+                2026-11-30T09:02:00,command,till,OPENED,INV-8
+                2026-11-30T09:03:00,command,till,OPENED,
+                2026-11-30T09:04:00,INV-9,till,OPENED,
+                2026-11-30T09:05:00,print,till,OPENED,
+                2026-11-30T09:06:00,command,till,FAILED,NO_PRINTER
+                2026-11-30T09:07:00,,till,OPENED,
+                2026-11-30T09:08:00,http,till,OPENED,\u200F
+                2026-11-30T09:09:00,command,till,OPENED,-
+                """);
+        OpenReport report = OpenReport.of(new OpenLog(file).entries(), LocalDate.of(2026, 11, 30));
+        assertEquals(5, report.unnumbered(), "not the print, not a failure, and not the invoice an older version wrote "
+                + "as a reason; but its empty one, and a mark or a dash alone, are no number");
+        assertEquals(0, report.withoutSale(), "a program that gives no number does not use up the owner's limit");
+        assertEquals(9, report.opened());
+        assertTrue(report.text().contains("with no invoice number: 5"), report.text());
     }
 
     @Test

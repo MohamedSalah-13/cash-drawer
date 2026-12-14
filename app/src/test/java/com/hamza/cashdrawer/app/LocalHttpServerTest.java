@@ -87,9 +87,10 @@ class LocalHttpServerTest {
         assertEquals(200, get(at("/open?token=" + TOKEN + "&reason=INV-1234").toString()).statusCode());
         assertEquals(200, get(at("/open?ref=%D9%81%D8%A7%D8%AA%D9%88%D8%B1%D8%A9+7&token=" + TOKEN).toString()).statusCode());
         assertEquals(200, get(at("/open?token=" + TOKEN).toString()).statusCode());
-        assertEquals(List.of("INV-1234", "فاتورة 7", ""), references);
-        assertEquals(List.of(DrawerService.REASON_HTTP, DrawerService.REASON_HTTP, DrawerService.REASON_HTTP), opened,
-                "the report counts them as a web program's");
+        assertEquals(200, get(at("/open?reason=&ref=INV-6&token=" + TOKEN).toString()).statusCode());
+        assertEquals(List.of("INV-1234", "فاتورة 7", "", "INV-6"), references, "an empty reason does not hide the ref");
+        assertEquals(List.of(DrawerService.REASON_HTTP, DrawerService.REASON_HTTP, DrawerService.REASON_HTTP,
+                DrawerService.REASON_HTTP), opened, "the report counts them as a web program's");
     }
 
     @Test

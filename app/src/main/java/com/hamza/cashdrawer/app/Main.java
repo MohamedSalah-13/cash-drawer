@@ -46,7 +46,7 @@ public final class Main {
     static int run(String[] args, DrawerService service, PrintStream out, PrintStream err) {
         String command = args[0].toLowerCase();
         return switch (command) {
-            case "open" -> open(service, args.length > 1 ? args[1] : DrawerService.REASON_COMMAND, out, err);
+            case "open" -> open(service, args.length > 1 ? args[1] : "", out, err);
             case "printers" -> list(Printers.names(), out);
             case "ports" -> list(SerialConnection.portNames(), out);
             case "watch" -> watch(args.length > 1 ? args[1] : null, out, err);
@@ -69,7 +69,11 @@ public final class Main {
         };
     }
 
-    private static int open(DrawerService service, String reason, PrintStream out, PrintStream err) {
+    /**
+     * {@code reference} is what the calling program gave, the invoice's number. It is written beside the reason and never
+     * as the reason: the day's report counts by that, so "open print" would pass for an opening with a print.
+     */
+    private static int open(DrawerService service, String reference, PrintStream out, PrintStream err) {
         Settings settings;
         try {
             settings = Settings.load(AppPaths.settingsFile());
@@ -78,7 +82,7 @@ public final class Main {
             return FAILED;
         }
         try {
-            service.open(settings.drawer(), reason);
+            service.open(settings.drawer(), DrawerService.REASON_COMMAND, reference, "");
             out.println("The drawer was sent its command.");
             return OK;
         } catch (DrawerException e) {
@@ -184,7 +188,7 @@ public final class Main {
         out.println("""
                 Cash Drawer
                   (no argument)    start beside the clock: menu, hotkey, settings
-                  open [reason]    open the drawer now; the reason is written in the log
+                  open [number]    open the drawer now; the invoice's number is written in the log
                   printers         list this computer's printers
                   ports            list this computer's serial (COM) ports
                   watch [printer]  show each job added to a printer's queue, opening nothing

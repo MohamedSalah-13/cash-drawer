@@ -17,6 +17,9 @@ import java.util.List;
 /** One day's openings, counted, with the day to choose. */
 final class ReportWindow extends Stage {
 
+    private static final int TOTAL = 0;
+    private static final int PART = 1;
+
     private final List<OpenLog.Entry> entries;
     private final int limit;
     private final GridPane table = new GridPane();
@@ -48,28 +51,32 @@ final class ReportWindow extends Stage {
         OpenReport report = OpenReport.of(entries, day);
         table.getChildren().clear();
         rows = 0;
-        row("report.opened", report.opened(), true, false);
-        row("report.print", report.print(), false, false);
-        row("report.http", report.http(), false, false);
-        row("report.command", report.command(), false, false);
-        row("report.nosale", report.withoutSale(), true, limit > 0 && report.withoutSale() > limit);
-        row("report.hotkey", report.hotkey(), false, false);
-        row("report.tray", report.tray(), false, false);
-        row("report.test", report.test(), false, false);
-        report.byHand().forEach((who, count) -> line(Messages.text("report.by", who), count, false, false));
-        row("report.failed", report.failed(), true, false);
-        row("report.wrongpin", report.wrongPin(), true, report.wrongPin() > 0);
-        row("report.leftopen", report.leftOpen(), true, false);
+        row("report.opened", report.opened(), TOTAL, false);
+        row("report.print", report.print(), PART, false);
+        row("report.http", report.http(), PART, false);
+        row("report.command", report.command(), PART, false);
+        // Of the two lines above, not a third way: one step further in.
+        row("report.unnumbered", report.unnumbered(), PART + 1, false);
+        row("report.nosale", report.withoutSale(), TOTAL, limit > 0 && report.withoutSale() > limit);
+        row("report.hotkey", report.hotkey(), PART, false);
+        row("report.tray", report.tray(), PART, false);
+        row("report.test", report.test(), PART, false);
+        report.byHand().forEach((who, count) -> line(Messages.text("report.by", who), count, PART, false));
+        row("report.failed", report.failed(), TOTAL, false);
+        row("report.wrongpin", report.wrongPin(), TOTAL, report.wrongPin() > 0);
+        row("report.leftopen", report.leftOpen(), TOTAL, false);
         if (isShowing()) {
             sizeToScene();
         }
     }
 
-    private void row(String key, int count, boolean total, boolean alarming) {
-        line(Messages.text(key), count, total, alarming);
+    private void row(String key, int count, int depth, boolean alarming) {
+        line(Messages.text(key), count, depth, alarming);
     }
 
-    private void line(String text, int count, boolean total, boolean alarming) {
+    /** A total is at {@link #TOTAL} and bold; its parts are {@link #PART} or further in. */
+    private void line(String text, int count, int depth, boolean alarming) {
+        boolean total = depth == TOTAL;
         Label what = new Label(text);
         Label number = new Label(String.valueOf(count));
         for (Label label : List.of(what, number)) {
@@ -81,7 +88,7 @@ final class ReportWindow extends Stage {
             }
         }
         if (!total) {
-            GridPane.setMargin(what, new Insets(0, 0, 0, 16));
+            GridPane.setMargin(what, new Insets(0, 0, 0, 16 * depth));
         }
         table.add(what, 0, rows);
         table.add(number, 1, rows++);
